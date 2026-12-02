@@ -40,6 +40,10 @@ pub enum Error {
         path: PathBuf,
     },
 
+    /// The operating system's random number generator failed.
+    #[error("cannot read the system random number generator")]
+    Random(#[source] getrandom::Error),
+
     /// A filesystem operation failed.
     #[error("cannot access {}", path.display())]
     Io {
@@ -79,7 +83,7 @@ impl Error {
             Self::NotARoot { .. } => ErrorKind::Usage,
             // Not NotFound: exit code 3 means a folder, alias or tag was not
             // found, and scripts must not mistake a missing root for that.
-            Self::RootNotFound { .. } | Self::Io { .. } => ErrorKind::Failure,
+            Self::RootNotFound { .. } | Self::Random(_) | Self::Io { .. } => ErrorKind::Failure,
         }
     }
 }

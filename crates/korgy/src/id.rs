@@ -3,8 +3,6 @@
 //! An identifier is 12 characters from `0-9a-z`. A folder carries it as an
 //! empty marker file named `.=<id>`, and its metadata lives under
 //! `.korgy/byid/<id>/`.
-//!
-//! Generation is not here yet: it needs an OS random source (DESIGN §4).
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -33,6 +31,38 @@ impl Id {
             return Err(IdError::WrongLength(s.len()));
         }
         Ok(Self(s.to_owned()))
+    }
+
+    /// Draws a new identifier from the operating system's random number
+    /// generator (DESIGN §4), uniformly over all 36^12 identifiers.
+    ///
+    /// The caller checks that the identifier is not already in use and
+    /// draws again if it is.
+    pub fn generate() -> crate::Result<Self> {
+        Self::generate_from(getrandom::fill).map_err(crate::Error::Random)
+    }
+
+    /// Builds an identifier from random bytes supplied by `fill`, by
+    /// rejection sampling: a byte `b < 252` (7 × 36) gives the character
+    /// `ALPHABET[b % 36]`; other bytes are discarded so every character is
+    /// equally likely.
+    fn generate_from<E>(mut fill: impl FnMut(&mut [u8]) -> Result<(), E>) -> Result<Self, E> {
+        const ALPHABET: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+        const LIMIT: u8 = 252;
+        let mut id = String::with_capacity(ID_LEN);
+        // About 2% of bytes are rejected, so one 16-byte batch almost
+        // always suffices.
+        let mut buf = [0u8; 16];
+        while id.len() < ID_LEN {
+            fill(&mut buf)?;
+            for b in buf.iter().filter(|b| **b < LIMIT) {
+                if id.len() == ID_LEN {
+                    break;
+                }
+                id.push(char::from(ALPHABET[usize::from(b % 36)]));
+            }
+        }
+        Ok(Self(id))
     }
 
     /// The identifier as a string.
@@ -217,6 +247,56 @@ mod tests {
         assert_eq!(
             IdError::InvalidChar('\0').to_string(),
             "identifier contains '\\u{0}', expected only 0-9 and a-z"
+        );
+    }
+
+    #[test]
+    fn generated_ids_are_valid_and_distinct() {
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..1000 {
+            let id = Id::generate().unwrap();
+            assert_eq!(Id::parse(id.as_str()), Ok(id.clone()));
+            assert!(seen.insert(id), "duplicate identifier");
+        }
+    }
+
+    #[test]
+    fn generate_maps_bytes_to_alphabet() {
+        let id = Id::generate_from(|buf: &mut [u8]| {
+            for (i, b) in buf.iter_mut().enumerate() {
+                // 0..=9 → digits, 10.. → letters, 36 + 11 wraps to 'b'.
+                *b = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 36 + 11, 0, 0, 0, 0][i];
+            }
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert_eq!(id.as_str(), "0123456789ab");
+    }
+
+    #[test]
+    fn generate_rejects_high_bytes() {
+        let mut calls = 0;
+        let id = Id::generate_from(|buf: &mut [u8]| {
+            calls += 1;
+            // First batch: 252..=255 only, all rejected, except one 35.
+            // Second batch: 251 (= 6 × 36 + 35) accepted as 'z'.
+            let fill = if calls == 1 { 252 } else { 251 };
+            buf.fill(fill);
+            if calls == 1 {
+                buf[3] = 35;
+            }
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(id.as_str(), "zzzzzzzzzzzz");
+    }
+
+    #[test]
+    fn generate_propagates_rng_error() {
+        assert_eq!(
+            Id::generate_from(|_: &mut [u8]| Err("no rng")),
+            Err("no rng")
         );
     }
 }

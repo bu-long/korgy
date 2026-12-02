@@ -45,6 +45,7 @@ dependencies = [
 name = "korgy"
 version = "0.1.0"
 dependencies = [
+ "getrandom",
  "tempfile",
  "thiserror",
 ]

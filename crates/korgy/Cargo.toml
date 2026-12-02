@@ -11,6 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+getrandom = "0.4.3"
 thiserror = "2.0.21"
 
 [dev-dependencies]
