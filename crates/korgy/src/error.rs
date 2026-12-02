@@ -3,6 +3,8 @@
 //! Every fallible public function returns [`Result`]. Each error has a
 //! [`ErrorKind`], which the command line turns into an exit code (SPEC §7).
 
+use std::path::PathBuf;
+
 use crate::id::IdError;
 use crate::name::NameError;
 
@@ -20,6 +22,33 @@ pub enum Error {
     /// An invalid folder identifier.
     #[error(transparent)]
     Id(#[from] IdError),
+
+    /// No root contains the starting directory.
+    #[error(
+        "no Korgy root found from {}: no .korgy/ directory there or in its parents (create one with `gy init`)",
+        start.display()
+    )]
+    RootNotFound {
+        /// Where the search started.
+        start: PathBuf,
+    },
+
+    /// A directory given as a root has no `.korgy/` directory.
+    #[error("{} is not a Korgy root: it has no .korgy/ directory", path.display())]
+    NotARoot {
+        /// The directory given.
+        path: PathBuf,
+    },
+
+    /// A filesystem operation failed.
+    #[error("cannot access {}", path.display())]
+    Io {
+        /// The path being accessed.
+        path: PathBuf,
+        /// The underlying error.
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 /// Category of an [`Error`], one per exit code of SPEC §7.
@@ -46,6 +75,11 @@ impl Error {
             // invalid ones found on disk are reported by `gy scan`, not
             // returned as errors.
             Self::Name(_) | Self::Id(_) => ErrorKind::Usage,
+            // The user named this directory with --root.
+            Self::NotARoot { .. } => ErrorKind::Usage,
+            // Not NotFound: exit code 3 means a folder, alias or tag was not
+            // found, and scripts must not mistake a missing root for that.
+            Self::RootNotFound { .. } | Self::Io { .. } => ErrorKind::Failure,
         }
     }
 }
