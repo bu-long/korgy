@@ -3,5 +3,7 @@
 //! This library holds everything except the command line, which lives in
 //! the `korgy-cli` crate (binary `gy`). See `SPEC.md` and `DESIGN.md`.
 
+pub mod name;
+
 /// Version of the Korgy library.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
