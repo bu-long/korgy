@@ -1,0 +1,18 @@
+[package]
+name = "korgy-cli"
+description = "gy: command line for Korgy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "gy"
+path = "src/main.rs"
+
+[dependencies]
+korgy = { path = "../korgy" }
+
+[lints]
+workspace = true

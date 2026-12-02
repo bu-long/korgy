@@ -1,0 +1,7 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+
+# SPEC §1: gy never executes other programs.
+disallowed-types = [
+    { path = "std::process::Command", reason = "gy never executes other programs (SPEC §1)" },
+]
