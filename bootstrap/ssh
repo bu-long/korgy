@@ -1,0 +1,16 @@
+KEYFILENAME="claude-ysengrin@github-deploy-korgy"
+KEYCOMMENT="claude@ysengrin:korgy+ed25519+deploy"
+
+ssh-keygen -t ed25519 -f ~/.ssh/"$KEYFILENAME" -C "$KEYCOMMENT"
+cat >> ~/.ssh/config <<EOF
+
+Host github-korgy
+  HostName github.com
+  User git
+  IdentityFile ~/.ssh/$KEYFILENAME
+  IdentitiesOnly yes
+  AddKeysToAgent yes
+  UseKeychain yes
+EOF
+ssh-add --apple-use-keychain ~/.ssh/"${KEYFILENAME}"
+cat ~/.ssh/"${KEYFILENAME}".pub
