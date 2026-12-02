@@ -3,8 +3,11 @@
 //! This library holds everything except the command line, which lives in
 //! the `korgy-cli` crate (binary `gy`). See `SPEC.md` and `DESIGN.md`.
 
+pub mod error;
 pub mod id;
 pub mod name;
+
+pub use error::{Error, ErrorKind, Result};
 
 /// Version of the Korgy library.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
