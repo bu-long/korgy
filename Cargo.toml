@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["crates/korgy", "crates/korgy-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# MSRV: latest stable minus two releases (DESIGN §13).
+rust-version = "1.98"
+license = "BSD-2-Clause"
+repository = "https://github.com/bu-long/korgy"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+# CLAUDE.md: no unwrap()/expect() outside tests (see clippy.toml).
+unwrap_used = "deny"
+expect_used = "deny"
