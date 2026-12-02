@@ -1,0 +1,4 @@
+export PATH="$(brew --prefix rustup)/bin:$PATH"   # add to ~/.zprofile too
+rustup default stable
+rustup component add clippy rustfmt
+cargo --version

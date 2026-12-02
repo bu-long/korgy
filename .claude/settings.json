@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(cargo build:*)", "Bash(cargo check:*)", "Bash(cargo test:*)",
+      "Bash(cargo fmt:*)", "Bash(cargo clippy:*)", "Bash(cargo run:*)",
+      "Bash(cargo tree:*)",
+      "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)",
+      "Bash(git switch:*)", "Bash(git add:*)", "Bash(git commit:*)",
+      "Bash(gh pr create:*)", "Bash(gh pr view:*)", "Bash(gh pr checks:*)",
+      "WebFetch(domain:developer.infomaniak.com)",
+      "WebFetch(domain:docs.rs)", "WebFetch(domain:crates.io)"
+    ],
+    "ask": [
+      "Bash(cargo add:*)",
+      "Bash(git push:*)"
+    ],
+    "deny": [
+      "Bash(git push --force:*)", "Bash(git push -f:*)",
+      "Bash(git push origin main:*)",
+      "Bash(curl:*)", "Bash(security:*)",
+      "Read(~/.ssh/**)", "Read(**/.env)"
+    ]
+  }
+}
