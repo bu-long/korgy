@@ -146,6 +146,40 @@ pub fn folder_id(folder: &Path) -> Result<Option<Id>> {
     Ok(found)
 }
 
+/// Identifiers of every folder that has alias `name` (compared by slug),
+/// read from `.korgy/byid/`, sorted.
+///
+/// Aliases should be unique within a root (SPEC §3.2), so this is normally
+/// empty or a single identifier.
+pub fn alias_owners(root: &Root, name: &Name) -> Result<Vec<Id>> {
+    let byid = root.byid_dir();
+    let entries = match fs::read_dir(&byid) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(Error::Io { path: byid, source }),
+    };
+    let mut owners = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(io_err(&byid))?;
+        // Anything that is not an identifier directory is left to `gy scan`.
+        let Some(Ok(id)) = entry.file_name().to_str().map(Id::parse) else {
+            continue;
+        };
+        if !entry.file_type().map_err(io_err(&byid))?.is_dir() {
+            continue;
+        }
+        let has_alias = list_meta_dir(&entry.path())?.iter().any(|e| {
+            matches!(e, MetaEntry::Attr { kind: AttrKind::Alias, raw, .. }
+                if same_name(raw, name.as_str()))
+        });
+        if has_alias {
+            owners.push(id);
+        }
+    }
+    owners.sort();
+    Ok(owners)
+}
+
 /// The filesystem changes for one `gy tag` or `gy alias` command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
@@ -736,6 +770,40 @@ mod tests {
                 path.display()
             );
         }
+    }
+
+    #[test]
+    fn alias_owners_by_slug() {
+        let fx = Fixture::new(&["a", "b", "c"]);
+        let a = fx.change("a", &[alias("Équipe Rouge")], &[]).id.unwrap();
+        let b = fx
+            .change("b", &[alias("equipe-rouge"), tag("acme")], &[])
+            .id;
+        fx.change("c", &[alias("other")], &[]);
+        let mut expected = vec![a, b.unwrap()];
+        expected.sort();
+        let name = Name::new("EQUIPE ROUGE").unwrap();
+        assert_eq!(alias_owners(&fx.root, &name).unwrap(), expected);
+        // Tags are not aliases.
+        let acme = Name::new("acme").unwrap();
+        assert_eq!(alias_owners(&fx.root, &acme).unwrap(), []);
+    }
+
+    #[test]
+    fn alias_owners_skips_stray_entries() {
+        let fx = Fixture::new(&[]);
+        assert_eq!(
+            alias_owners(&fx.root, &Name::new("x").unwrap()).unwrap(),
+            []
+        );
+        let byid = fx.root.byid_dir();
+        fs::create_dir_all(byid.join("not-an-id")).unwrap();
+        fs::write(byid.join("not-an-id/@x"), "").unwrap();
+        fs::write(byid.join("k3f9x2m7q8ab"), "a file, not a directory").unwrap();
+        assert_eq!(
+            alias_owners(&fx.root, &Name::new("x").unwrap()).unwrap(),
+            []
+        );
     }
 
     #[test]

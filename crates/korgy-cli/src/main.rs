@@ -1,7 +1,33 @@
 //! `gy`: command line for Korgy.
-//!
-//! Placeholder until argument parsing is added (DESIGN §8).
 
-fn main() {
-    println!("gy {}", korgy::VERSION);
+use std::io::{self, Write};
+use std::process::ExitCode;
+
+use clap::Parser;
+
+mod cli;
+mod cmd;
+mod error;
+mod render;
+
+fn main() -> ExitCode {
+    let cli = cli::Cli::parse();
+    let result = cmd::Context::from_env(cli.root).and_then(|ctx| cmd::run(cli.command, &ctx));
+    match result {
+        Ok(output) => {
+            let mut stdout = io::stdout().lock();
+            match render::output(&mut stdout, &output).and_then(|()| stdout.flush()) {
+                // A closed pipe (`gy … | head`) is not an error.
+                Err(e) if e.kind() != io::ErrorKind::BrokenPipe => {
+                    let _ = writeln!(io::stderr(), "gy: error: cannot write output: {e}");
+                    ExitCode::FAILURE
+                }
+                _ => ExitCode::SUCCESS,
+            }
+        }
+        Err(e) => {
+            let _ = render::error(&mut io::stderr().lock(), &e);
+            ExitCode::from(error::exit_code(e.kind()))
+        }
+    }
 }

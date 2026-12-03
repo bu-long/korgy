@@ -23,6 +23,25 @@ pub enum Error {
     #[error(transparent)]
     Id(#[from] IdError),
 
+    /// `gy init` on a directory that is already a root.
+    #[error("{} is already a Korgy root", path.display())]
+    AlreadyRoot {
+        /// The directory.
+        path: PathBuf,
+    },
+
+    /// An alias to add is already used by another folder (SPEC §5.4).
+    #[error(
+        "alias '{name}' is already used by {}; use --force to add it anyway",
+        if owners.len() == 1 { "another folder".to_owned() } else { format!("{} other folders", owners.len()) }
+    )]
+    AliasInUse {
+        /// The alias.
+        name: String,
+        /// Identifiers of the folders already using it.
+        owners: Vec<crate::id::Id>,
+    },
+
     /// No root contains the starting directory.
     #[error(
         "no Korgy root found from {}: no .korgy/ directory there or in its parents (create one with `gy init`)",
@@ -153,6 +172,7 @@ impl Error {
             Self::MultipleMarkers { .. } | Self::InvalidMarker { .. } | Self::IdInUse { .. } => {
                 ErrorKind::Conflict
             }
+            Self::AlreadyRoot { .. } | Self::AliasInUse { .. } => ErrorKind::Conflict,
             Self::NoFreeId => ErrorKind::Failure,
             // Not NotFound: exit code 3 means a folder, alias or tag was not
             // found, and scripts must not mistake a missing root for that.

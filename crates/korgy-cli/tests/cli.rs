@@ -1,0 +1,186 @@
+//! End-to-end tests: run the `gy` binary in temporary directories.
+
+// CLAUDE.md: tests may use process::Command, only to run `gy` itself.
+#![allow(clippy::disallowed_types)]
+// The whole file is test code; clippy's allow-unwrap-in-tests does not
+// cover helper functions outside #[test] in integration tests.
+#![allow(clippy::unwrap_used)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use tempfile::TempDir;
+
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+/// Runs `gy` in `cwd`, with HOME set to `home` so root discovery never
+/// leaves the temporary directory.
+fn gy(cwd: &Path, home: &Path, args: &[&str]) -> Run {
+    let Output {
+        status,
+        stdout,
+        stderr,
+    } = Command::new(env!("CARGO_BIN_EXE_gy"))
+        .args(args)
+        .current_dir(cwd)
+        .env("HOME", home)
+        .env_remove("NO_COLOR")
+        .output()
+        .unwrap();
+    Run {
+        code: status.code().unwrap(),
+        stdout: String::from_utf8(stdout).unwrap(),
+        stderr: String::from_utf8(stderr).unwrap(),
+    }
+}
+
+/// A temporary directory (physical path) with the given folders.
+fn tmp(dirs: &[&str]) -> (TempDir, PathBuf) {
+    let tmp = TempDir::new().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    for d in dirs {
+        fs::create_dir_all(base.join(d)).unwrap();
+    }
+    (tmp, base)
+}
+
+#[test]
+fn init_tag_alias_round_trip() {
+    let (_t, base) = tmp(&["Clients/ACME"]);
+
+    let r = gy(&base, &base, &["init"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(
+        r.stdout,
+        format!("Initialized Korgy root in {}\n", base.display())
+    );
+
+    let r = gy(
+        &base,
+        &base,
+        &["tag", "folder", "Clients/ACME", "client", "--dry-run"],
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(
+        r.stdout.starts_with("would create Clients/ACME/.="),
+        "{}",
+        r.stdout
+    );
+    assert!(r.stdout.contains("/#client\n"), "{}", r.stdout);
+
+    let r = gy(&base, &base, &["tag", "fo", "Clients/ACME", "client"]);
+    assert_eq!(
+        (r.code, r.stdout.as_str()),
+        (0, "folder/Clients/ACME tagged\n")
+    );
+    let r = gy(&base, &base, &["tag", "fo", "Clients/ACME", "Client"]);
+    assert_eq!(
+        (r.code, r.stdout.as_str()),
+        (0, "folder/Clients/ACME unchanged\n")
+    );
+
+    // From a subdirectory, relative to it.
+    let r = gy(
+        &base.join("Clients"),
+        &base,
+        &["alias", "folder", "ACME", "acme"],
+    );
+    assert_eq!(
+        (r.code, r.stdout.as_str()),
+        (0, "folder/Clients/ACME aliased\n"),
+        "{}",
+        r.stderr
+    );
+
+    let r = gy(&base, &base, &["tag", "fo", "Clients/ACME", "client-"]);
+    assert_eq!(
+        (r.code, r.stdout.as_str()),
+        (0, "folder/Clients/ACME tagged\n")
+    );
+}
+
+#[test]
+fn exit_codes() {
+    let (_t, base) = tmp(&["r/a", "r/b", "outside"]);
+    let root = base.join("r");
+    assert_eq!(gy(&root, &base, &["init"]).code, 0);
+    assert_eq!(gy(&root, &base, &["alias", "fo", "a", "acme"]).code, 0);
+
+    let cases: &[(&[&str], &Path, i32, &str)] = &[
+        // 1: no root above the current directory.
+        (
+            &["tag", "fo", ".", "x"],
+            &base.join("outside"),
+            1,
+            "no Korgy root found",
+        ),
+        // 2: usage errors, from clap and from gy.
+        (&["tag", "fo"], &root, 2, "required"),
+        (&["tag", "file", "a", "x"], &root, 2, "invalid value 'file'"),
+        (&["tag", "fo", "a", "a:b"], &root, 2, "invalid tag 'a:b'"),
+        (&["tag", "fo", "@acme", "x"], &root, 2, "not supported yet"),
+        (
+            &["tag", "fo", "a", "x", "x-"],
+            &root,
+            2,
+            "both added and removed",
+        ),
+        // 5: conflicts.
+        (
+            &["alias", "fo", "b", "ACME"],
+            &root,
+            5,
+            "already used by another folder",
+        ),
+        (&["init"], &root, 5, "already a Korgy root"),
+    ];
+    for (args, cwd, code, message) in cases {
+        let r = gy(cwd, &base, args);
+        assert_eq!(r.code, *code, "gy {args:?}: {}", r.stderr);
+        assert!(r.stderr.contains(message), "gy {args:?}: {}", r.stderr);
+        assert_eq!(r.stdout, "", "gy {args:?}");
+    }
+
+    // --force overrides the alias conflict.
+    assert_eq!(
+        gy(&root, &base, &["alias", "fo", "b", "ACME", "--force"]).code,
+        0
+    );
+}
+
+#[test]
+fn root_option() {
+    let (_t, base) = tmp(&["r/a", "elsewhere"]);
+    assert_eq!(gy(&base, &base, &["init", "r"]).code, 0);
+    let r = gy(
+        &base.join("elsewhere"),
+        &base,
+        &["--root", "../r", "tag", "fo", "a", "x"],
+    );
+    assert_eq!(
+        (r.code, r.stdout.as_str()),
+        (0, "folder/a tagged\n"),
+        "{}",
+        r.stderr
+    );
+    let r = gy(
+        &base,
+        &base,
+        &["tag", "fo", "a", "x", "--root", "elsewhere"],
+    );
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(r.stderr.contains("is not a Korgy root"), "{}", r.stderr);
+}
+
+#[test]
+fn version() {
+    let (_t, base) = tmp(&[]);
+    let expected = format!("gy {}\n", env!("CARGO_PKG_VERSION"));
+    assert_eq!(gy(&base, &base, &["version"]).stdout, expected);
+    assert_eq!(gy(&base, &base, &["--version"]).stdout, expected);
+}
