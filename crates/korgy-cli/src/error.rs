@@ -24,6 +24,9 @@ pub enum CliError {
 
     #[error("cannot determine the current directory")]
     CurrentDir(#[source] io::Error),
+
+    #[error("cannot find a cache directory: HOME is not set")]
+    NoCacheDir,
 }
 
 impl CliError {
@@ -31,7 +34,7 @@ impl CliError {
         match self {
             Self::Korgy(e) => e.kind(),
             Self::InvalidName { .. } | Self::AliasRefUnsupported(_) => ErrorKind::Usage,
-            Self::CurrentDir(_) => ErrorKind::Failure,
+            Self::CurrentDir(_) | Self::NoCacheDir => ErrorKind::Failure,
         }
     }
 }

@@ -33,6 +33,13 @@ pub enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// Update the cache from the filesystem and report changes made
+    /// outside Korgy.
+    Scan {
+        /// Rebuild the cache from scratch, without a change report.
+        #[arg(long)]
+        full: bool,
+    },
     /// Print the version.
     Version,
 }

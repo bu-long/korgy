@@ -105,6 +105,26 @@ impl Root {
         Ok(root)
     }
 
+    /// Reads the root identifier from `.korgy/root` (DESIGN §3). The cache
+    /// is keyed by it, so moving the root keeps its cache.
+    ///
+    /// A `.korgy/` made by hand has none: `gy init` adds it. `gy` does not
+    /// add it implicitly, because two machines doing so at once would give
+    /// one synchronized root two identifiers.
+    pub fn read_id(&self) -> Result<Id> {
+        let file = self.korgy_dir().join(ROOT_FILE);
+        let content = match fs::read_to_string(&file) {
+            Ok(content) => content,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(Error::NoRootId {
+                    path: self.path.clone(),
+                });
+            }
+            Err(source) => return Err(Error::Io { path: file, source }),
+        };
+        Id::parse(content.trim_end()).map_err(|source| Error::InvalidRootId { path: file, source })
+    }
+
     /// Opens `path` as a root, without walking up (for `--root`).
     pub fn open(path: &Path) -> Result<Self> {
         let path = canonicalize(path)?;
@@ -301,6 +321,28 @@ mod tests {
         let id = content.strip_suffix('\n').unwrap();
         assert!(Id::parse(id).is_ok(), "{content:?}");
         assert_eq!(Root::open(&base.join("r")).unwrap(), root);
+    }
+
+    #[test]
+    fn read_id() {
+        let (_tmp, base) = tree(&["r", "hand/.korgy", "bad/.korgy"]);
+        let root = Root::init(&base.join("r")).unwrap();
+        let content = fs::read_to_string(base.join("r/.korgy/root")).unwrap();
+        assert_eq!(root.read_id().unwrap().to_string(), content.trim_end());
+
+        let err = Root::open(&base.join("hand"))
+            .unwrap()
+            .read_id()
+            .unwrap_err();
+        assert!(matches!(err, Error::NoRootId { .. }));
+        assert!(err.to_string().contains("gy init"), "{err}");
+
+        fs::write(base.join("bad/.korgy/root"), "NOT AN ID\n").unwrap();
+        let err = Root::open(&base.join("bad"))
+            .unwrap()
+            .read_id()
+            .unwrap_err();
+        assert!(matches!(err, Error::InvalidRootId { .. }));
     }
 
     #[test]

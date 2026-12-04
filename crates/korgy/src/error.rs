@@ -23,6 +23,27 @@ pub enum Error {
     #[error(transparent)]
     Id(#[from] IdError),
 
+    /// A root without `.korgy/root` (its `.korgy/` was made by hand).
+    #[error("{} has no root identifier in .korgy/root; run `gy init` in it to add one", path.display())]
+    NoRootId {
+        /// The root.
+        path: PathBuf,
+    },
+
+    /// `.korgy/root` does not hold a valid identifier.
+    #[error("invalid root identifier in {}", path.display())]
+    InvalidRootId {
+        /// The `.korgy/root` file.
+        path: PathBuf,
+        /// Why the identifier is invalid.
+        #[source]
+        source: IdError,
+    },
+
+    /// The cache database failed.
+    #[error("cache database error (the cache can be rebuilt with `gy scan --full`)")]
+    Cache(#[from] rusqlite::Error),
+
     /// `gy init` on a directory that is already a root.
     #[error("{} is already a Korgy root", path.display())]
     AlreadyRoot {
@@ -173,7 +194,10 @@ impl Error {
                 ErrorKind::Conflict
             }
             Self::AlreadyRoot { .. } | Self::AliasInUse { .. } => ErrorKind::Conflict,
-            Self::NoFreeId => ErrorKind::Failure,
+            Self::NoFreeId
+            | Self::NoRootId { .. }
+            | Self::InvalidRootId { .. }
+            | Self::Cache(_) => ErrorKind::Failure,
             // Not NotFound: exit code 3 means a folder, alias or tag was not
             // found, and scripts must not mistake a missing root for that.
             Self::RootNotFound { .. } | Self::Random(_) | Self::Io { .. } => ErrorKind::Failure,

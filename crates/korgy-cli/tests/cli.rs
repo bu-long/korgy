@@ -30,6 +30,8 @@ fn gy(cwd: &Path, home: &Path, args: &[&str]) -> Run {
         .current_dir(cwd)
         .env("HOME", home)
         .env_remove("NO_COLOR")
+        // The cache then goes under the temporary HOME, never the real one.
+        .env_remove("XDG_CACHE_HOME")
         .output()
         .unwrap();
     Run {
@@ -175,6 +177,49 @@ fn root_option() {
     );
     assert_eq!(r.code, 2, "{}", r.stderr);
     assert!(r.stderr.contains("is not a Korgy root"), "{}", r.stderr);
+}
+
+#[test]
+fn scan_reports_changes_made_outside_gy() {
+    let (_t, base) = tmp(&["r/a", "r/b"]);
+    let root = base.join("r");
+    assert_eq!(gy(&root, &base, &["init"]).code, 0);
+    assert_eq!(gy(&root, &base, &["tag", "fo", "a", "x"]).code, 0);
+
+    let r = gy(&root, &base, &["scan"]);
+    assert_eq!(
+        (r.code, r.stdout.as_str()),
+        (0, "scanned 3 folders: cache rebuilt\n"),
+        "{}",
+        r.stderr
+    );
+    let r = gy(&root, &base, &["scan"]);
+    assert_eq!(r.stdout, "scanned 3 folders: no changes\n");
+
+    fs::rename(root.join("a"), root.join("b/a2")).unwrap();
+    let r = gy(&root, &base, &["scan"]);
+    assert_eq!(r.stdout, "scanned 3 folders\nmoved            a → b/a2\n");
+
+    fs::rename(root.join("b/a2"), root.join("a")).unwrap();
+    let r = gy(&root, &base, &["scan", "--full"]);
+    assert_eq!(r.stdout, "scanned 3 folders: cache rebuilt\n");
+
+    // The cache lives under the user's cache directory, outside the root.
+    assert!(
+        !root
+            .join(".korgy")
+            .read_dir()
+            .unwrap()
+            .any(|e| { e.unwrap().file_name().to_string_lossy().contains("index") })
+    );
+}
+
+#[test]
+fn scan_needs_a_root_id() {
+    let (_t, base) = tmp(&["r/.korgy"]);
+    let r = gy(&base.join("r"), &base, &["scan"]);
+    assert_eq!(r.code, 1);
+    assert!(r.stderr.contains("run `gy init`"), "{}", r.stderr);
 }
 
 #[test]
