@@ -293,7 +293,7 @@ impl Index {
                 params![
                     id.as_str(),
                     kind_str(a.kind),
-                    a.name.as_str(),
+                    a.stored_name(),
                     slug(a.name.as_str())
                 ],
             )?;
@@ -415,7 +415,7 @@ impl Index {
                 name,
                 id: id.and_then(|id| Id::parse(&id).ok()),
                 aliases: aliases.iter().map(|(v, _)| v.clone()).collect(),
-                tags: tags.iter().map(|(v, _)| v.clone()).collect(),
+                tags: tags.iter().map(|(v, _)| v.to_lowercase()).collect(),
                 mtime,
                 matched,
             });
@@ -457,7 +457,7 @@ impl Index {
         )?;
         let rows = stmt.query_map([], |row| {
             Ok(TagCount {
-                name: row.get(0)?,
+                name: row.get::<_, String>(0)?.to_lowercase(),
                 slug: row.get(1)?,
                 folders: row.get::<_, i64>(2)?.try_into().unwrap_or(0),
             })
@@ -522,7 +522,15 @@ fn first_match(
     values
         .iter()
         .find(|(v, s)| m.matches(v, Some(s)))
-        .map(|(v, _)| (field, v.clone()))
+        .map(|(v, _)| {
+            // Tags are shown in lower case, even if made by hand otherwise.
+            let shown = if field == AttrField::Tag {
+                v.to_lowercase()
+            } else {
+                v.clone()
+            };
+            (field, shown)
+        })
 }
 
 /// Finds the folder with alias `name` (DESIGN §8). Returns its absolute
