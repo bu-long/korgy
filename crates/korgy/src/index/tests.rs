@@ -408,3 +408,186 @@ fn recording_a_folder_created_after_the_scan() {
         ["a"]
     );
 }
+
+mod search {
+    use super::*;
+    use crate::query::{Comparison, Fields, Matcher, Position};
+
+    /// Clients/ACME (alias acme, tags client, active), Clients/Équipe Rouge
+    /// (tag client), Archive/2025/ACME old (tag archived).
+    fn fixture() -> Fixture {
+        let fx = Fixture::new(&[
+            "Clients/ACME",
+            "Clients/Équipe Rouge",
+            "Archive/2025/ACME old",
+        ]);
+        fx.tag(
+            "Clients/ACME",
+            &[alias("acme"), tag("client"), tag("Active")],
+        );
+        fx.tag("Clients/Équipe Rouge", &[tag("Client")]);
+        fx.tag("Archive/2025/ACME old", &[tag("archived")]);
+        fx.scan();
+        fx
+    }
+
+    fn find(fx: &Fixture, search: Search) -> Vec<String> {
+        fx.index()
+            .search(&search)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.path.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn query(q: &str) -> Search {
+        Search {
+            matcher: Some(Matcher::literal(
+                q,
+                Position::default(),
+                Comparison::default(),
+            )),
+            ..Search::default()
+        }
+    }
+
+    #[test]
+    fn lists_everything_but_the_root() {
+        let fx = fixture();
+        assert_eq!(
+            find(&fx, Search::default()),
+            [
+                "Archive",
+                "Archive/2025",
+                "Archive/2025/ACME old",
+                "Clients",
+                "Clients/ACME",
+                "Clients/Équipe Rouge"
+            ]
+        );
+    }
+
+    #[test]
+    fn matches_names_aliases_and_tags() {
+        let fx = fixture();
+        assert_eq!(
+            find(&fx, query("acme")),
+            ["Archive/2025/ACME old", "Clients/ACME"]
+        );
+        assert_eq!(find(&fx, query("equipe rouge")), ["Clients/Équipe Rouge"]);
+        // By tag: "client" is the slug of both spellings; "Clients" also
+        // contains it as a name.
+        assert_eq!(
+            find(&fx, query("client")),
+            ["Clients", "Clients/ACME", "Clients/Équipe Rouge"]
+        );
+    }
+
+    #[test]
+    fn reports_what_matched() {
+        let fx = fixture();
+        let hits = fx.index().search(&query("activ")).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            hits[0].matched,
+            Some(Matched {
+                field: AttrField::Tag,
+                value: "Active".to_owned()
+            })
+        );
+        assert_eq!(hits[0].aliases, ["acme"]);
+        assert_eq!(hits[0].tags, ["Active", "client"]);
+        assert!(hits[0].id.is_some());
+    }
+
+    #[test]
+    fn match_on_restricts_fields() {
+        let fx = fixture();
+        let names_only = Search {
+            fields: Fields {
+                name: true,
+                alias: false,
+                tag: false,
+            },
+            ..query("client")
+        };
+        assert_eq!(find(&fx, names_only), ["Clients"]);
+        let tags_only = Search {
+            fields: Fields {
+                name: false,
+                alias: false,
+                tag: true,
+            },
+            ..query("client")
+        };
+        assert_eq!(
+            find(&fx, tags_only),
+            ["Clients/ACME", "Clients/Équipe Rouge"]
+        );
+    }
+
+    #[test]
+    fn tag_filter_is_exact_slug_and_all_must_match() {
+        let fx = fixture();
+        let t = |tags: &[&str]| Search {
+            tags: tags.iter().map(|t| Name::new(t).unwrap()).collect(),
+            ..Search::default()
+        };
+        assert_eq!(
+            find(&fx, t(&["CLIENT"])),
+            ["Clients/ACME", "Clients/Équipe Rouge"]
+        );
+        assert_eq!(find(&fx, t(&["client", "active"])), ["Clients/ACME"]);
+        // Not a substring match.
+        assert!(find(&fx, t(&["clien"])).is_empty());
+        // Not inherited: Clients has no tag itself.
+        assert!(!find(&fx, t(&["client"])).contains(&"Clients".to_owned()));
+    }
+
+    #[test]
+    fn under_and_max_depth() {
+        let fx = fixture();
+        let s = Search {
+            under: Some(PathBuf::from("Archive")),
+            ..Search::default()
+        };
+        assert_eq!(find(&fx, s), ["Archive/2025", "Archive/2025/ACME old"]);
+        let s = Search {
+            under: Some(PathBuf::from("Archive")),
+            max_depth: Some(1),
+            ..Search::default()
+        };
+        assert_eq!(find(&fx, s), ["Archive/2025"]);
+        let s = Search {
+            max_depth: Some(1),
+            ..Search::default()
+        };
+        assert_eq!(find(&fx, s), ["Archive", "Clients"]);
+        // A sibling whose name starts the same is not "under".
+        let s = Search {
+            under: Some(PathBuf::from("Client")),
+            ..Search::default()
+        };
+        assert!(find(&fx, s).is_empty());
+    }
+
+    #[test]
+    fn glob_and_case_sensitive() {
+        let fx = fixture();
+        let glob = Search {
+            matcher: Some(Matcher::glob("acme*", false)),
+            ..Search::default()
+        };
+        assert_eq!(find(&fx, glob), ["Archive/2025/ACME old", "Clients/ACME"]);
+        let exact_case = Search {
+            matcher: Some(Matcher::literal(
+                "ACME",
+                Position::Exact,
+                Comparison::NfcCaseSensitive,
+            )),
+            ..Search::default()
+        };
+        // Matches the name "ACME", not the alias "acme" (different case).
+        assert_eq!(find(&fx, exact_case), ["Clients/ACME"]);
+    }
+}

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 
 /// Search and organize folders with stable IDs, aliases and tags.
 #[derive(Debug, Parser)]
@@ -33,6 +33,8 @@ pub enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// Search folders by name, alias or tag.
+    Get(GetArgs),
     /// Update the cache from the filesystem and report changes made
     /// outside Korgy.
     Scan {
@@ -49,6 +51,87 @@ pub enum Command {
 pub enum FolderResource {
     #[value(name = "folder", alias = "folders", alias = "fo")]
     Folder,
+}
+
+/// Output format of listings (SPEC §4.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum OutputFormat {
+    /// Table with the essential columns.
+    Text,
+    /// Table with more columns.
+    Wide,
+    Json,
+    Yaml,
+    /// One root-relative path per line.
+    Name,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SortBy {
+    Name,
+    Path,
+    Modified,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum MatchField {
+    Name,
+    Alias,
+    Tag,
+}
+
+/// Arguments of `gy get folder` (SPEC §5.1).
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("position").args(["exact", "prefix", "suffix", "glob"])))]
+pub struct GetArgs {
+    /// Resource type: folder (also folders, fo).
+    pub resource: FolderResource,
+
+    /// Text to find in names, aliases and tags; without it, every folder.
+    pub query: Option<String>,
+
+    /// The whole name must match.
+    #[arg(long, requires = "query")]
+    pub exact: bool,
+    /// The name must start with QUERY.
+    #[arg(long, requires = "query")]
+    pub prefix: bool,
+    /// The name must end with QUERY.
+    #[arg(long, requires = "query")]
+    pub suffix: bool,
+    /// QUERY is a glob (`*`, `?`, `[a-z]`) over the whole name.
+    #[arg(long, requires = "query", conflicts_with = "no_slug")]
+    pub glob: bool,
+    /// Compare names as written (after NFC normalization), ignoring case.
+    #[arg(long)]
+    pub no_slug: bool,
+    /// Compare names as written, case-sensitively (implies --no-slug).
+    #[arg(short = 'I', long)]
+    pub case_sensitive: bool,
+    /// What QUERY is compared with.
+    #[arg(long, value_enum, value_delimiter = ',', value_name = "FIELDS")]
+    pub match_on: Vec<MatchField>,
+
+    /// Only folders carrying this tag themselves (repeatable; all must
+    /// match).
+    #[arg(short = 't', long = "tag", value_name = "TAG")]
+    pub tags: Vec<String>,
+    /// Only folders inside this one (a path or @alias).
+    #[arg(long, value_name = "REF")]
+    pub under: Option<PathBuf>,
+    /// Maximum depth below the root, or below --under.
+    #[arg(long, value_name = "N")]
+    pub max_depth: Option<usize>,
+
+    /// Output format.
+    #[arg(short = 'o', long, value_enum, default_value_t = OutputFormat::Text)]
+    pub output: OutputFormat,
+    /// Omit the table header.
+    #[arg(long)]
+    pub no_headers: bool,
+    /// Sort the results.
+    #[arg(long, value_enum, default_value_t = SortBy::Path, value_name = "COLUMN")]
+    pub sort_by: SortBy,
 }
 
 /// Arguments of `gy tag folder` and `gy alias folder` (SPEC §5.3–5.4).

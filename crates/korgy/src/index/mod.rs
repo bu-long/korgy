@@ -17,9 +17,56 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use crate::error::{Error, Result};
 use crate::id::Id;
 use crate::name::Name;
+use crate::query::{Fields, Matcher};
 use crate::root::Root;
 use crate::slug::slug;
 use crate::store::{self, Attr, AttrKind, Plan};
+
+/// What `gy get folder` asks the cache (SPEC §5.1).
+#[derive(Debug, Clone, Default)]
+pub struct Search {
+    /// `QUERY`; `None` lists every folder.
+    pub matcher: Option<Matcher>,
+    /// What `QUERY` is compared with.
+    pub fields: Fields,
+    /// `-t`: tags every result must carry itself (by slug; not inherited).
+    pub tags: Vec<Name>,
+    /// `--under`: only strict descendants of this root-relative folder.
+    pub under: Option<PathBuf>,
+    /// `--max-depth`: depth below the root, or below `under`.
+    pub max_depth: Option<usize>,
+}
+
+/// A folder found by [`Index::search`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hit {
+    /// Root-relative path.
+    pub path: PathBuf,
+    pub name: String,
+    pub id: Option<Id>,
+    /// Aliases and tags, sorted by slug.
+    pub aliases: Vec<String>,
+    pub tags: Vec<String>,
+    /// Modification time at the last scan (seconds since the Unix epoch).
+    pub mtime: i64,
+    /// What matched `QUERY`, if one was given.
+    pub matched: Option<Matched>,
+}
+
+/// The first field that matched, in the order name, alias, tag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Matched {
+    pub field: AttrField,
+    pub value: String,
+}
+
+/// A searchable field of a folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttrField {
+    Name,
+    Alias,
+    Tag,
+}
 
 mod walk;
 
@@ -268,6 +315,124 @@ impl Index {
         tx.commit()?;
         Ok(())
     }
+}
+
+impl Index {
+    /// Finds folders (the root itself excluded), sorted by path.
+    ///
+    /// Reads the cache only; the caller scans first if it was never filled.
+    /// Matching runs in Rust over precomputed slugs (DESIGN §6 allows an
+    /// FTS index later if this is too slow).
+    pub fn search(&self, search: &Search) -> Result<Vec<Hit>> {
+        // (value, slug) of each identifier's aliases and tags.
+        type Attrs = (Vec<(String, String)>, Vec<(String, String)>);
+        let mut attrs: BTreeMap<String, Attrs> = BTreeMap::new();
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, kind, value, slug FROM attr ORDER BY slug, value")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, kind, value, slug) = row?;
+            let entry = attrs.entry(id).or_default();
+            match parse_kind(&kind) {
+                Some(AttrKind::Alias) => entry.0.push((value, slug)),
+                Some(AttrKind::Tag) => entry.1.push((value, slug)),
+                None => {}
+            }
+        }
+
+        let required: Vec<String> = search.tags.iter().map(|t| slug(t.as_str())).collect();
+        let base = search.under.as_deref().unwrap_or(Path::new(""));
+        let empty: Attrs = (Vec::new(), Vec::new());
+
+        let mut hits = Vec::new();
+        let mut stmt = self.conn.prepare(
+            "SELECT path, name, name_slug, mtime, id FROM folder
+             WHERE length(path) > 0 ORDER BY path",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, Option<String>>(4)?,
+            ))
+        })?;
+        for row in rows {
+            let (path, name, name_slug, mtime, id) = row?;
+            let path = bytes_to_path(path);
+
+            let Ok(below) = path.strip_prefix(base) else {
+                continue;
+            };
+            let depth = below.components().count();
+            if depth == 0 || search.max_depth.is_some_and(|max| depth > max) {
+                continue;
+            }
+
+            let (aliases, tags) = id.as_ref().and_then(|id| attrs.get(id)).unwrap_or(&empty);
+            // Empty slugs never match (SPEC §3.3).
+            if !required
+                .iter()
+                .all(|r| !r.is_empty() && tags.iter().any(|(_, s)| s == r))
+            {
+                continue;
+            }
+
+            let matched = match &search.matcher {
+                None => None,
+                Some(m) => {
+                    let f = search.fields;
+                    let found = (f.name && m.matches(&name, Some(&name_slug)))
+                        .then(|| (AttrField::Name, name.clone()))
+                        .or_else(|| {
+                            f.alias
+                                .then(|| first_match(m, aliases, AttrField::Alias))
+                                .flatten()
+                        })
+                        .or_else(|| {
+                            f.tag
+                                .then(|| first_match(m, tags, AttrField::Tag))
+                                .flatten()
+                        });
+                    match found {
+                        Some((field, value)) => Some(Matched { field, value }),
+                        None => continue,
+                    }
+                }
+            };
+
+            hits.push(Hit {
+                path,
+                name,
+                id: id.and_then(|id| Id::parse(&id).ok()),
+                aliases: aliases.iter().map(|(v, _)| v.clone()).collect(),
+                tags: tags.iter().map(|(v, _)| v.clone()).collect(),
+                mtime,
+                matched,
+            });
+        }
+        Ok(hits)
+    }
+}
+
+fn first_match(
+    m: &Matcher,
+    values: &[(String, String)],
+    field: AttrField,
+) -> Option<(AttrField, String)> {
+    values
+        .iter()
+        .find(|(v, s)| m.matches(v, Some(s)))
+        .map(|(v, _)| (field, v.clone()))
 }
 
 /// Finds the folder with alias `name` (DESIGN §8). Returns its absolute

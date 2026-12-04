@@ -11,6 +11,7 @@ use crate::cli::Command;
 use crate::error::CliError;
 
 pub mod edit;
+pub mod get;
 pub mod init;
 pub mod scan;
 
@@ -119,6 +120,7 @@ impl Context {
 pub enum Output {
     Init(init::Initialized),
     Edit(edit::Edited),
+    Folders(get::FolderList),
     Scan(Report),
     Version(&'static str),
 }
@@ -150,6 +152,10 @@ pub fn run(command: Command, ctx: &Context) -> Result<Response, CliError> {
         Command::Init { path } => init::run(ctx, path.as_deref()).map(|i| plain(Output::Init(i))),
         Command::Tag(args) => edit(edit::What::Tag, &args, false),
         Command::Alias { edit: args, force } => edit(edit::What::Alias, &args, force),
+        Command::Get(args) => get::run(ctx, &args).map(|(list, warnings)| Response {
+            output: Output::Folders(list),
+            warnings,
+        }),
         Command::Scan { full } => scan::run(ctx, full).map(|r| plain(Output::Scan(r))),
         Command::Version => Ok(plain(Output::Version(env!("CARGO_PKG_VERSION")))),
     }

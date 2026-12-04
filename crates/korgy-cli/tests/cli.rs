@@ -268,6 +268,99 @@ fn alias_references_follow_the_cache() {
 }
 
 #[test]
+fn get_folder() {
+    let (_t, base) = tmp(&[
+        "r/Clients/ACME",
+        "r/Clients/Équipe_Rouge",
+        "r/Archive/ACME 2019",
+    ]);
+    let root = base.join("r");
+    assert_eq!(gy(&root, &base, &["init"]).code, 0);
+    assert_eq!(
+        gy(&root, &base, &["alias", "fo", "Clients/ACME", "acme"]).code,
+        0
+    );
+    assert_eq!(
+        gy(&root, &base, &["tag", "fo", "Clients/ACME", "client"]).code,
+        0
+    );
+    assert_eq!(
+        gy(
+            &root,
+            &base,
+            &["tag", "fo", "Clients/Équipe_Rouge", "client"]
+        )
+        .code,
+        0
+    );
+
+    // First use scans; slugged substring by default.
+    let r = gy(
+        &root,
+        &base,
+        &["get", "folder", "equipe rouge", "-o", "name"],
+    );
+    assert_eq!(
+        (r.code, r.stdout.as_str(), r.stderr.as_str()),
+        (0, "Clients/Équipe_Rouge\n", "")
+    );
+
+    let r = gy(&root, &base, &["get", "fo", "acme"]);
+    assert_eq!(
+        r.stdout,
+        "NAME        PATH                ALIASES   TAGS\n\
+         ACME 2019   Archive/ACME 2019   -         -\n\
+         ACME        Clients/ACME        acme      client\n"
+    );
+
+    let names = |args: &[&str]| gy(&root, &base, args).stdout;
+    assert_eq!(
+        names(&["get", "fo", "-t", "CLIENT", "-o", "name"]),
+        "Clients/ACME\nClients/Équipe_Rouge\n"
+    );
+    assert_eq!(
+        names(&["get", "fo", "acme", "--exact", "-o", "name"]),
+        "Clients/ACME\n"
+    );
+    assert_eq!(
+        names(&["get", "fo", "acme*", "--glob", "-o", "name"]),
+        "Archive/ACME 2019\nClients/ACME\n"
+    );
+    assert_eq!(names(&["get", "fo", "--under", "@acme", "-o", "name"]), "");
+    assert_eq!(
+        names(&["get", "fo", "--max-depth", "1", "-o", "name"]),
+        "Archive\nClients\n"
+    );
+    assert_eq!(
+        names(&["get", "fo", "acme", "--match-on", "alias", "-o", "name"]),
+        "Clients/ACME\n"
+    );
+
+    let r = gy(
+        &root,
+        &base,
+        &["get", "fo", "acme", "--exact", "-o", "json"],
+    );
+    assert!(r.stdout.starts_with(r#"{"apiVersion":"korgy/v1alpha1","kind":"FolderList","items":[{"name":"ACME","path":"Clients/ACME","#), "{}", r.stdout);
+    let r = gy(
+        &root,
+        &base,
+        &["get", "fo", "acme", "--exact", "-o", "yaml"],
+    );
+    assert!(
+        r.stdout.contains("- name: ACME\n  path: Clients/ACME\n"),
+        "{}",
+        r.stdout
+    );
+
+    // Usage errors.
+    let r = gy(&root, &base, &["get", "fo", "x", "--exact", "--prefix"]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    let r = gy(&root, &base, &["get", "fo", "--glob"]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+}
+
+#[test]
 fn scan_needs_a_root_id() {
     let (_t, base) = tmp(&["r/.korgy"]);
     let r = gy(&base.join("r"), &base, &["scan"]);

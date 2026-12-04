@@ -1,26 +1,49 @@
 //! Rendering: the only place that prints (CLAUDE.md).
 //!
-//! Results go to stdout, diagnostics to stderr (SPEC §7). The `-o` formats
-//! come with the first listing command.
+//! Results go to stdout, diagnostics to stderr (SPEC §7). Listings support
+//! `-o text|wide|json|yaml|name` (SPEC §4.1).
 
 use std::error::Error as _;
 use std::io::{self, Write};
 use std::path::Path;
+use std::time::Duration;
 
 use korgy::index::Report;
 use korgy::store::AttrKind;
-
-use std::time::Duration;
 
 use crate::cmd::edit::{Edited, What};
 use crate::cmd::{Output, Warning};
 use crate::error::CliError;
 
+mod folders;
+
+/// What rendering needs to know about stdout.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Options {
+    /// Whether stdout is a terminal (pretty JSON, table width).
+    pub tty: bool,
+    /// Terminal width to fit tables in, if known.
+    pub width: Option<usize>,
+}
+
+impl Options {
+    /// For stdout: the width comes from `COLUMNS`, and only on a terminal
+    /// (a pipe gets full rows).
+    pub fn for_stdout(tty: bool) -> Self {
+        let width = tty
+            .then(|| std::env::var("COLUMNS").ok()?.parse().ok())
+            .flatten()
+            .filter(|w: &usize| *w > 0);
+        Self { tty, width }
+    }
+}
+
 /// Writes a command's result to `out`.
-pub fn output(out: &mut impl Write, result: &Output) -> io::Result<()> {
+pub fn output(out: &mut impl Write, result: &Output, opts: &Options) -> io::Result<()> {
     match result {
         Output::Init(i) => writeln!(out, "Initialized Korgy root in {}", i.path.display()),
         Output::Edit(e) => edited(out, e),
+        Output::Folders(list) => folders::render(out, list, opts),
         Output::Scan(r) => scanned(out, r),
         Output::Version(v) => writeln!(out, "gy {v}"),
     }
@@ -177,7 +200,7 @@ mod tests {
 
     fn render(result: &Output) -> String {
         let mut buf = Vec::new();
-        output(&mut buf, result).unwrap();
+        output(&mut buf, result, &Options::default()).unwrap();
         String::from_utf8(buf).unwrap()
     }
 
