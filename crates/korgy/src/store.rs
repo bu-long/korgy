@@ -77,9 +77,18 @@ impl Attr {
         }
     }
 
+    /// The name as `gy` writes it: tags in lower case, aliases as typed
+    /// (SPEC §3.2).
+    pub fn stored_name(&self) -> String {
+        match self.kind {
+            AttrKind::Tag => self.name.as_str().to_lowercase(),
+            AttrKind::Alias => self.name.to_string(),
+        }
+    }
+
     /// The attribute file name: `@<name>` or `#<name>`.
     pub fn file_name(&self) -> String {
-        format!("{}{}", self.kind.prefix(), self.name)
+        format!("{}{}", self.kind.prefix(), self.stored_name())
     }
 }
 
@@ -578,8 +587,8 @@ mod tests {
             let plan = plan(&fx.root, &fx.path("a"), &[tag(again)], &[]).unwrap();
             assert!(plan.is_empty(), "{again}");
         }
-        // The spelling first typed is kept.
-        assert_eq!(names(&fx.meta("a").tags), ["Client"]);
+        // Tags are stored in lower case, whatever was typed.
+        assert_eq!(names(&fx.meta("a").tags), ["client"]);
     }
 
     #[test]
@@ -587,7 +596,7 @@ mod tests {
         let fx = Fixture::new(&["a"]);
         let plan = fx.change("a", &[tag("Équipe"), tag("equipe")], &[]);
         assert_eq!(plan.create.len(), 1);
-        assert_eq!(names(&fx.meta("a").tags), ["Équipe"]);
+        assert_eq!(names(&fx.meta("a").tags), ["équipe"]);
     }
 
     #[test]

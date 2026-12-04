@@ -379,19 +379,24 @@ fn get_tags_and_aliases() {
     ok(&["init"]);
     ok(&["tag", "fo", "a", "client", "active"]);
     ok(&["tag", "fo", "b", "Client"]);
+    // Stored in lower case, whatever was typed.
+    let r = gy(&root, &base, &["tag", "fo", "b", "CLIENT", "--dry-run"]);
+    assert_eq!(r.stdout, "folder/b unchanged (dry run)\n");
+    let r = gy(&root, &base, &["tag", "fo", "b", "Archived", "--dry-run"]);
+    assert!(r.stdout.ends_with("/#archived\n"), "{}", r.stdout);
     ok(&["alias", "fo", "a", "acme"]);
     ok(&["alias", "fo", "b", "ACME", "--force"]);
 
     let r = gy(&root, &base, &["get", "tags"]);
     assert_eq!(
         (r.code, r.stdout.as_str()),
-        (0, "TAG      FOLDERS\nactive   1\nClient   2\n"),
+        (0, "TAG      FOLDERS\nactive   1\nclient   2\n"),
         "{}",
         r.stderr
     );
     assert_eq!(
         gy(&root, &base, &["get", "tag", "-o", "name"]).stdout,
-        "active\nClient\n"
+        "active\nclient\n"
     );
 
     let r = gy(&root, &base, &["get", "aliases"]);

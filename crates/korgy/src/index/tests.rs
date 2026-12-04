@@ -492,11 +492,11 @@ mod search {
             hits[0].matched,
             Some(Matched {
                 field: AttrField::Tag,
-                value: "Active".to_owned()
+                value: "active".to_owned()
             })
         );
         assert_eq!(hits[0].aliases, ["acme"]);
-        assert_eq!(hits[0].tags, ["Active", "client"]);
+        assert_eq!(hits[0].tags, ["active", "client"]);
         assert!(hits[0].id.is_some());
     }
 
@@ -606,7 +606,7 @@ mod listings {
         let tags = fx.index().tags().unwrap();
         let summary: Vec<_> = tags.iter().map(|t| (t.name.as_str(), t.folders)).collect();
         // Spellings merge by slug; tags on orphaned metadata are not listed.
-        assert_eq!(summary, [("active", 1), ("Client", 2)]);
+        assert_eq!(summary, [("active", 1), ("client", 2)]);
     }
 
     #[test]
