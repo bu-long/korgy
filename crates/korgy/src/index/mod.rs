@@ -16,9 +16,10 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::error::{Error, Result};
 use crate::id::Id;
+use crate::name::Name;
 use crate::root::Root;
 use crate::slug::slug;
-use crate::store::AttrKind;
+use crate::store::{self, Attr, AttrKind, Plan};
 
 mod walk;
 
@@ -153,6 +154,174 @@ impl Index {
         )?;
         tx.commit()?;
         Ok(Report::new(previous.as_ref(), &snap))
+    }
+
+    /// Identifiers with alias `name` (by slug), according to the cache.
+    pub fn alias_ids(&self, name: &Name) -> Result<Vec<Id>> {
+        let slug = slug(name.as_str());
+        let (sql, key) = if slug.is_empty() {
+            // An empty slug never matches: compare names exactly.
+            (
+                "SELECT DISTINCT id FROM attr WHERE kind = 'alias' AND value = ?1 ORDER BY id",
+                name.as_str().to_owned(),
+            )
+        } else {
+            (
+                "SELECT DISTINCT id FROM attr WHERE kind = 'alias' AND slug = ?1 ORDER BY id",
+                slug,
+            )
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map([key], |row| row.get::<_, String>(0))?;
+        let mut ids = Vec::new();
+        for row in rows {
+            if let Ok(id) = Id::parse(&row?) {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Root-relative paths of the folders with identifier `id`, according
+    /// to the cache (more than one when the identifier is duplicated).
+    pub fn paths_of(&self, id: &Id) -> Result<Vec<PathBuf>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path FROM folder WHERE id = ?1 ORDER BY path")?;
+        let rows = stmt.query_map([id.as_str()], |row| row.get::<_, Vec<u8>>(0))?;
+        rows.map(|r| Ok(bytes_to_path(r?))).collect()
+    }
+
+    /// Records a change made by `gy` (SPEC §6: "changes made through `gy`
+    /// update the filesystem and the cache together"), so the next scan
+    /// does not report it as made outside Korgy.
+    ///
+    /// Does nothing if the cache was never filled: the first scan will.
+    pub fn record_change(
+        &mut self,
+        root: &Root,
+        plan: &Plan,
+        add: &[Attr],
+        remove: &[Attr],
+    ) -> Result<()> {
+        let Some(id) = &plan.id else { return Ok(()) };
+        if self.last_scan()?.is_none() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        if plan.new_marker.is_some() {
+            let rel = plan
+                .folder
+                .strip_prefix(root.path())
+                .unwrap_or(&plan.folder);
+            let updated = tx.execute(
+                "UPDATE folder SET id = ?1 WHERE path = ?2",
+                params![id.as_str(), path_to_bytes(rel)],
+            )?;
+            if updated == 0 {
+                // A folder created since the last scan.
+                let parent: Option<i64> = match rel.parent() {
+                    Some(p) => tx
+                        .query_row(
+                            "SELECT rowid FROM folder WHERE path = ?1",
+                            [path_to_bytes(p)],
+                            |row| row.get(0),
+                        )
+                        .optional()?,
+                    None => None,
+                };
+                let name = rel
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                tx.execute(
+                    "INSERT INTO folder (path, parent, name, name_slug, mtime, id)
+                     VALUES (?1, ?2, ?3, ?4, 0, ?5)",
+                    params![path_to_bytes(rel), parent, name, slug(&name), id.as_str()],
+                )?;
+            }
+        }
+        for a in add {
+            tx.execute(
+                "INSERT OR IGNORE INTO attr (id, kind, value, slug) VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    id.as_str(),
+                    kind_str(a.kind),
+                    a.name.as_str(),
+                    slug(a.name.as_str())
+                ],
+            )?;
+        }
+        for r in remove {
+            let s = slug(r.name.as_str());
+            if s.is_empty() {
+                tx.execute(
+                    "DELETE FROM attr WHERE id = ?1 AND kind = ?2 AND value = ?3",
+                    params![id.as_str(), kind_str(r.kind), r.name.as_str()],
+                )?;
+            } else {
+                tx.execute(
+                    "DELETE FROM attr WHERE id = ?1 AND kind = ?2 AND slug = ?3",
+                    params![id.as_str(), kind_str(r.kind), s],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+/// Finds the folder with alias `name` (DESIGN §8). Returns its absolute
+/// path.
+///
+/// Looks the alias up in the cache, scanning first if the cache was never
+/// filled (SPEC §6). If the cache does not know the alias, the metadata
+/// store is read again, since the alias may have been added elsewhere. The
+/// folder found must still carry the identifier: otherwise it moved since
+/// the last scan, and the caller is asked to run `gy scan` rather than act
+/// on the wrong folder.
+pub fn resolve_alias(index: &mut Index, root: &Root, name: &Name) -> Result<PathBuf> {
+    if index.last_scan()?.is_none() {
+        index.scan(root, true)?;
+    }
+    let mut ids = index.alias_ids(name)?;
+    if ids.is_empty() {
+        ids = store::alias_owners(root, name)?;
+    }
+    let id = match ids.as_slice() {
+        [] => {
+            return Err(Error::AliasNotFound {
+                name: name.to_string(),
+            });
+        }
+        [id] => id,
+        _ => {
+            return Err(Error::AmbiguousAlias {
+                name: name.to_string(),
+                ids,
+            });
+        }
+    };
+    let paths = index.paths_of(id)?;
+    let rel = match paths.as_slice() {
+        [] => {
+            return Err(Error::StaleCache {
+                name: name.to_string(),
+            });
+        }
+        [rel] => rel,
+        _ => {
+            return Err(Error::AmbiguousAlias {
+                name: name.to_string(),
+                ids: vec![id.clone(); paths.len()],
+            });
+        }
+    };
+    let folder = root.path().join(rel);
+    match store::folder_id(&folder) {
+        Ok(Some(found)) if found == *id => Ok(folder),
+        _ => Err(Error::StaleCache {
+            name: name.to_string(),
+        }),
     }
 }
 

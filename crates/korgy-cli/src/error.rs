@@ -17,11 +17,6 @@ pub enum CliError {
         reason: NameError,
     },
 
-    #[error(
-        "alias references like '@{0}' are not supported yet (they need the cache); give the folder's path"
-    )]
-    AliasRefUnsupported(String),
-
     #[error("cannot determine the current directory")]
     CurrentDir(#[source] io::Error),
 
@@ -33,7 +28,7 @@ impl CliError {
     pub fn kind(&self) -> ErrorKind {
         match self {
             Self::Korgy(e) => e.kind(),
-            Self::InvalidName { .. } | Self::AliasRefUnsupported(_) => ErrorKind::Usage,
+            Self::InvalidName { .. } => ErrorKind::Usage,
             Self::CurrentDir(_) | Self::NoCacheDir => ErrorKind::Failure,
         }
     }

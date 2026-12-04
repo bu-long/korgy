@@ -125,7 +125,14 @@ fn exit_codes() {
         (&["tag", "fo"], &root, 2, "required"),
         (&["tag", "file", "a", "x"], &root, 2, "invalid value 'file'"),
         (&["tag", "fo", "a", "a:b"], &root, 2, "invalid tag 'a:b'"),
-        (&["tag", "fo", "@acme", "x"], &root, 2, "not supported yet"),
+        (&["tag", "fo", "@a:b", "x"], &root, 2, "invalid alias 'a:b'"),
+        // 3: not found.
+        (
+            &["tag", "fo", "@nope", "x"],
+            &root,
+            3,
+            "no folder has alias '@nope'",
+        ),
         (
             &["tag", "fo", "a", "x", "x-"],
             &root,
@@ -211,6 +218,52 @@ fn scan_reports_changes_made_outside_gy() {
             .read_dir()
             .unwrap()
             .any(|e| { e.unwrap().file_name().to_string_lossy().contains("index") })
+    );
+}
+
+#[test]
+fn alias_references_follow_the_cache() {
+    let (_t, base) = tmp(&["r/Clients/ACME", "r/Archive"]);
+    let root = base.join("r");
+    assert_eq!(gy(&root, &base, &["init"]).code, 0);
+    assert_eq!(
+        gy(&root, &base, &["alias", "fo", "Clients/ACME", "acme"]).code,
+        0
+    );
+
+    // First use: no cache yet, gy scans silently and answers.
+    let r = gy(
+        &root.join("Archive"),
+        &base,
+        &["tag", "fo", "@ACME", "client"],
+    );
+    assert_eq!(
+        (r.code, r.stdout.as_str(), r.stderr.as_str()),
+        (0, "folder/Clients/ACME tagged\n", "")
+    );
+
+    // Changes made through gy are not reported by the next scan.
+    let r = gy(&root, &base, &["scan"]);
+    assert_eq!(r.stdout, "scanned 4 folders: no changes\n");
+
+    // Moved outside gy: refused until a scan, then found again.
+    fs::rename(root.join("Clients/ACME"), root.join("Archive/ACME")).unwrap();
+    let r = gy(&root, &base, &["tag", "fo", "@acme", "old"]);
+    assert_eq!(r.code, 1);
+    assert!(
+        r.stderr.contains("has moved since the last scan"),
+        "{}",
+        r.stderr
+    );
+    assert!(
+        gy(&root, &base, &["scan"])
+            .stdout
+            .contains("moved            Clients/ACME → Archive/ACME")
+    );
+    let r = gy(&root, &base, &["tag", "fo", "@acme", "old"]);
+    assert_eq!(
+        (r.code, r.stdout.as_str()),
+        (0, "folder/Archive/ACME tagged\n")
     );
 }
 

@@ -132,6 +132,31 @@ pub enum Error {
         name: String,
     },
 
+    /// No folder has the alias.
+    #[error("no folder has alias '@{name}'")]
+    AliasNotFound {
+        /// The alias.
+        name: String,
+    },
+
+    /// Several folders have the alias (or its identifier is duplicated).
+    #[error("alias '@{name}' matches {} folders; run `gy scan` to see the conflict", ids.len())]
+    AmbiguousAlias {
+        /// The alias.
+        name: String,
+        /// The identifiers found.
+        ids: Vec<crate::id::Id>,
+    },
+
+    /// The cache's answer no longer matches the filesystem.
+    #[error(
+        "the folder with alias '@{name}' has moved since the last scan; run `gy scan` and try again"
+    )]
+    StaleCache {
+        /// The alias.
+        name: String,
+    },
+
     /// A new identifier's metadata directory appeared before it was used.
     #[error("identifier {id} is already in use; try again")]
     IdInUse {
@@ -194,6 +219,9 @@ impl Error {
                 ErrorKind::Conflict
             }
             Self::AlreadyRoot { .. } | Self::AliasInUse { .. } => ErrorKind::Conflict,
+            Self::AliasNotFound { .. } => ErrorKind::NotFound,
+            Self::AmbiguousAlias { .. } => ErrorKind::Ambiguous,
+            Self::StaleCache { .. } => ErrorKind::Failure,
             Self::NoFreeId
             | Self::NoRootId { .. }
             | Self::InvalidRootId { .. }

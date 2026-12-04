@@ -303,3 +303,108 @@ fn non_utf8_names_round_trip() {
         }]
     );
 }
+
+impl Fixture {
+    fn index(&self) -> Index {
+        Index::open(&self.db).unwrap()
+    }
+
+    /// Changes metadata the way `gy tag` does: filesystem, then cache.
+    fn tag_recorded(&self, folder: &str, add: &[Attr], remove: &[Attr]) -> Id {
+        let plan = store::plan(&self.root, &self.path(folder), add, remove).unwrap();
+        store::apply(&self.root, &plan).unwrap();
+        self.index()
+            .record_change(&self.root, &plan, add, remove)
+            .unwrap();
+        plan.id.unwrap()
+    }
+
+    fn resolve(&self, alias: &str) -> Result<PathBuf> {
+        resolve_alias(&mut self.index(), &self.root, &Name::new(alias).unwrap())
+    }
+}
+
+#[test]
+fn resolve_alias_scans_a_new_cache_first() {
+    let fx = Fixture::new(&["Clients/ACME"]);
+    fx.tag("Clients/ACME", &[alias("acme")]);
+    assert_eq!(fx.index().last_scan().unwrap(), None);
+    assert_eq!(fx.resolve("ACME").unwrap(), fx.path("Clients/ACME"));
+    assert!(fx.index().last_scan().unwrap().is_some());
+}
+
+#[test]
+fn resolve_alias_rereads_the_store_on_a_miss() {
+    let fx = Fixture::new(&["a"]);
+    fx.tag("a", &[tag("t")]);
+    fx.scan();
+    // Added by hand (or on another machine) after the scan.
+    let id = store::folder_id(&fx.path("a")).unwrap().unwrap();
+    fs::write(fx.root.meta_dir(&id).join("@late"), "").unwrap();
+    assert_eq!(fx.resolve("late").unwrap(), fx.path("a"));
+}
+
+#[test]
+fn resolve_alias_refuses_a_moved_folder() {
+    let fx = Fixture::new(&["a"]);
+    fx.tag("a", &[alias("x")]);
+    fx.scan();
+    fs::rename(fx.path("a"), fx.path("b")).unwrap();
+    let err = fx.resolve("x").unwrap_err();
+    assert!(matches!(err, Error::StaleCache { .. }), "{err:?}");
+    assert!(err.to_string().contains("gy scan"));
+    // After a scan, the new path is found.
+    fx.scan();
+    assert_eq!(fx.resolve("x").unwrap(), fx.path("b"));
+}
+
+#[test]
+fn resolve_alias_not_found_and_ambiguous() {
+    let fx = Fixture::new(&["a", "b"]);
+    fx.tag("a", &[alias("one")]);
+    let b = fx.tag("b", &[tag("t")]);
+    fs::write(fx.root.meta_dir(&b).join("@ONE"), "").unwrap();
+    fx.scan();
+
+    let err = fx.resolve("nope").unwrap_err();
+    assert!(matches!(err, Error::AliasNotFound { .. }));
+    assert_eq!(err.kind(), crate::ErrorKind::NotFound);
+
+    let err = fx.resolve("one").unwrap_err();
+    assert!(matches!(err, Error::AmbiguousAlias { .. }));
+    assert_eq!(err.kind(), crate::ErrorKind::Ambiguous);
+}
+
+#[test]
+fn recorded_changes_are_not_reported_by_scan() {
+    let fx = Fixture::new(&["a"]);
+    fx.tag_recorded("a", &[tag("x")], &[]);
+    fx.scan();
+    fx.tag_recorded("a", &[tag("y"), alias("al")], &[tag("x")]);
+    let report = fx.scan();
+    assert!(report.is_clean(), "{report:?}");
+}
+
+#[test]
+fn recording_before_any_scan_does_nothing() {
+    let fx = Fixture::new(&["a"]);
+    fx.tag_recorded("a", &[tag("x")], &[]);
+    assert_eq!(fx.index().last_scan().unwrap(), None);
+    assert!(fx.rows("SELECT id FROM attr").is_empty());
+}
+
+#[test]
+fn recording_a_folder_created_after_the_scan() {
+    let fx = Fixture::new(&["a"]);
+    fx.scan();
+    fs::create_dir_all(fx.path("a/new")).unwrap();
+    fx.tag_recorded("a/new", &[alias("fresh")], &[]);
+    assert_eq!(fx.resolve("fresh").unwrap(), fx.path("a/new"));
+    assert_eq!(
+        fx.rows(
+            "SELECT CAST(p.path AS TEXT) FROM folder f JOIN folder p ON f.parent = p.rowid
+             WHERE f.path = CAST('a/new' AS BLOB)"
+        ),
+        ["a"]
+    );
+}
