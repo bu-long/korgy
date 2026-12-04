@@ -4,11 +4,12 @@ use std::io::{self, Write};
 
 use korgy::time::{utc_minutes, utc_rfc3339};
 
-use super::table::table;
 use korgy::index::{AttrField, Hit};
 use serde::Serialize;
 
 use super::Options;
+use super::style::Style;
+use super::table::{Cell, table};
 use crate::cli::OutputFormat;
 use crate::cmd::get::{FolderList, Row};
 
@@ -48,33 +49,46 @@ pub fn render(out: &mut impl Write, list: &FolderList, opts: &Options) -> io::Re
                 (!list.no_headers).then_some(&headers),
                 rows,
                 opts.width,
+                opts.color,
             )
         }
     }
 }
 
-fn cells(row: &Row, wide: bool) -> Vec<String> {
+/// A row's cells. The field that matched the query is highlighted
+/// (SPEC §7); the MATCHED column of `-o wide` says the same in words.
+fn cells(row: &Row, wide: bool) -> Vec<Cell> {
     let h = &row.hit;
-    let list = |v: &[String]| {
-        if v.is_empty() {
-            "-".to_owned()
+    let matched = h.matched.as_ref().map(|m| m.field);
+    let style = |field, normal| {
+        if matched == Some(field) {
+            Style::Match
         } else {
-            v.join(", ")
+            normal
+        }
+    };
+    let list = |v: &[String], field, normal| {
+        if v.is_empty() {
+            Cell::from("-")
+        } else {
+            Cell::styled(v.join(", "), style(field, normal))
         }
     };
     let mut cells = vec![
-        h.name.clone(),
-        h.path.display().to_string(),
-        list(&h.aliases),
-        list(&h.tags),
+        Cell::styled(h.name.clone(), style(AttrField::Name, Style::Folder)),
+        Cell::from(h.path.display().to_string()),
+        list(&h.aliases, AttrField::Alias, Style::Alias),
+        list(&h.tags, AttrField::Tag, Style::Tag),
     ];
     if wide {
-        cells.push(utc_minutes(h.mtime));
-        cells.push(row.items.map_or_else(|| "-".to_owned(), |n| n.to_string()));
-        cells.push(h.matched.as_ref().map_or_else(
+        cells.push(Cell::from(utc_minutes(h.mtime)));
+        cells.push(Cell::from(
+            row.items.map_or_else(|| "-".to_owned(), |n| n.to_string()),
+        ));
+        cells.push(Cell::from(h.matched.as_ref().map_or_else(
             || "-".to_owned(),
             |m| format!("{}:{}", field_name(m.field), m.value),
-        ));
+        )));
     }
     cells
 }
@@ -221,6 +235,7 @@ mod tests {
         let opts = Options {
             tty: true,
             width: Some(40),
+            color: false,
         };
         let out = show(&list(OutputFormat::Text), opts);
         for line in out.lines() {
@@ -262,6 +277,7 @@ mod tests {
             Options {
                 tty: true,
                 width: None,
+                color: false,
             },
         );
         assert!(pretty.lines().count() > 10);

@@ -6,7 +6,8 @@ use serde::Serialize;
 
 use super::Options;
 use super::folders::API_VERSION;
-use super::table::table;
+use super::style::Style;
+use super::table::{Cell, table};
 use crate::cli::OutputFormat;
 use crate::cmd::get::{AliasList, TagList};
 
@@ -40,9 +41,12 @@ pub fn tags(out: &mut impl Write, list: &TagList, opts: &Options) -> io::Result<
                 .rows
                 .iter()
                 .map(|t| {
-                    let mut cells = vec![t.name.clone(), t.folders.to_string()];
+                    let mut cells = vec![
+                        Cell::styled(t.name.clone(), Style::Tag),
+                        Cell::from(t.folders.to_string()),
+                    ];
                     if wide {
-                        cells.push(t.slug.clone());
+                        cells.push(Cell::from(t.slug.clone()));
                     }
                     cells
                 })
@@ -52,6 +56,7 @@ pub fn tags(out: &mut impl Write, list: &TagList, opts: &Options) -> io::Result<
                 (!list.no_headers).then_some(&headers),
                 rows,
                 opts.width,
+                opts.color,
             )
         }
     }
@@ -94,15 +99,22 @@ pub fn aliases(out: &mut impl Write, list: &AliasList, opts: &Options) -> io::Re
                 .rows
                 .iter()
                 .map(|a| {
+                    let state = status(a.duplicate, a.path.as_ref());
                     let mut cells = vec![
-                        a.name.clone(),
-                        a.path
-                            .as_ref()
-                            .map_or_else(|| "-".to_owned(), |p| p.display().to_string()),
-                        status(a.duplicate, a.path.as_ref()).to_owned(),
+                        Cell::styled(a.name.clone(), Style::Alias),
+                        Cell::from(
+                            a.path
+                                .as_ref()
+                                .map_or_else(|| "-".to_owned(), |p| p.display().to_string()),
+                        ),
+                        if state == "ok" {
+                            Cell::from(state)
+                        } else {
+                            Cell::styled(state, Style::Warning)
+                        },
                     ];
                     if wide {
-                        cells.push(a.id.to_string());
+                        cells.push(Cell::from(a.id.to_string()));
                     }
                     cells
                 })
@@ -112,6 +124,7 @@ pub fn aliases(out: &mut impl Write, list: &AliasList, opts: &Options) -> io::Re
                 (!list.no_headers).then_some(&headers),
                 rows,
                 opts.width,
+                opts.color,
             )
         }
     }
