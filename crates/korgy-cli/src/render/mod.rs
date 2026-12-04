@@ -7,6 +7,9 @@ use std::error::Error as _;
 use std::io::{self, Write};
 use std::path::Path;
 
+use korgy::index::Report;
+use korgy::store::AttrKind;
+
 use crate::cmd::Output;
 use crate::cmd::edit::{Edited, What};
 use crate::error::CliError;
@@ -16,8 +19,82 @@ pub fn output(out: &mut impl Write, result: &Output) -> io::Result<()> {
     match result {
         Output::Init(i) => writeln!(out, "Initialized Korgy root in {}", i.path.display()),
         Output::Edit(e) => edited(out, e),
+        Output::Scan(r) => scanned(out, r),
         Output::Version(v) => writeln!(out, "gy {v}"),
     }
+}
+
+fn scanned(out: &mut impl Write, r: &Report) -> io::Result<()> {
+    let plural = if r.folders == 1 { "" } else { "s" };
+    if r.is_clean() {
+        let note = if r.compared {
+            "no changes"
+        } else {
+            "cache rebuilt"
+        };
+        return writeln!(out, "scanned {} folder{plural}: {note}", r.folders);
+    }
+    writeln!(out, "scanned {} folder{plural}", r.folders)?;
+    for m in &r.moved {
+        writeln!(
+            out,
+            "moved            {} → {}",
+            display_rel(&m.from),
+            display_rel(&m.to)
+        )?;
+    }
+    for d in &r.deleted {
+        writeln!(out, "deleted          {}", display_rel(&d.path))?;
+    }
+    for c in &r.attrs_added {
+        writeln!(
+            out,
+            "added            {}{} on {}",
+            prefix(c.kind),
+            c.name,
+            c.id
+        )?;
+    }
+    for c in &r.attrs_removed {
+        writeln!(
+            out,
+            "removed          {}{} on {}",
+            prefix(c.kind),
+            c.name,
+            c.id
+        )?;
+    }
+    for d in &r.duplicates {
+        let paths: Vec<_> = d.paths.iter().map(|p| display_rel(p)).collect();
+        writeln!(out, "duplicate id     {} in {}", d.id, paths.join(", "))?;
+    }
+    for p in &r.multiple_markers {
+        writeln!(out, "several markers  {}", display_rel(p))?;
+    }
+    for p in &r.invalid_markers {
+        writeln!(out, "invalid marker   {}", p.display())?;
+    }
+    for id in &r.orphans {
+        writeln!(
+            out,
+            "orphaned         .korgy/byid/{id} (no folder has this identifier)"
+        )?;
+    }
+    for c in &r.alias_conflicts {
+        let ids: Vec<_> = c.ids.iter().map(ToString::to_string).collect();
+        writeln!(out, "alias conflict   @{} on {}", c.slug, ids.join(", "))?;
+    }
+    for p in &r.nested_roots {
+        writeln!(out, "nested root      {} (not scanned)", p.display())?;
+    }
+    for p in &r.unreadable {
+        writeln!(out, "unreadable       {}", display_rel(p))?;
+    }
+    Ok(())
+}
+
+fn prefix(kind: AttrKind) -> char {
+    kind.prefix()
 }
 
 fn edited(out: &mut impl Write, e: &Edited) -> io::Result<()> {
@@ -110,6 +187,52 @@ mod tests {
         assert_eq!(
             render(&edited(true, &[], &[])),
             "folder/Clients/ACME unchanged (dry run)\n"
+        );
+    }
+
+    #[test]
+    fn scan_report() {
+        use korgy::id::Id;
+        use korgy::index::{Deleted, Moved};
+        let id = Id::parse("k3f9x2m7q8ab").unwrap();
+        let clean = Report {
+            folders: 1,
+            compared: true,
+            ..Report::default()
+        };
+        assert_eq!(
+            render(&Output::Scan(clean.clone())),
+            "scanned 1 folder: no changes\n"
+        );
+        let first = Report {
+            compared: false,
+            folders: 3,
+            ..clean.clone()
+        };
+        assert_eq!(
+            render(&Output::Scan(first)),
+            "scanned 3 folders: cache rebuilt\n"
+        );
+        let changed = Report {
+            folders: 2,
+            moved: vec![Moved {
+                id: id.clone(),
+                from: PathBuf::from("a"),
+                to: PathBuf::from("b/a"),
+            }],
+            deleted: vec![Deleted {
+                id: id.clone(),
+                path: PathBuf::from("c"),
+            }],
+            orphans: vec![id],
+            ..clean
+        };
+        assert_eq!(
+            render(&Output::Scan(changed)),
+            "scanned 2 folders\n\
+             moved            a → b/a\n\
+             deleted          c\n\
+             orphaned         .korgy/byid/k3f9x2m7q8ab (no folder has this identifier)\n"
         );
     }
 

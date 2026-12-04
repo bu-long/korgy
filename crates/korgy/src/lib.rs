@@ -5,6 +5,7 @@
 
 pub mod error;
 pub mod id;
+pub mod index;
 pub mod name;
 pub mod root;
 pub mod slug;

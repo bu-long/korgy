@@ -158,8 +158,9 @@ mod tests {
             }
             let ctx = Context {
                 cwd: base.clone(),
-                home: Some(base),
+                home: Some(base.clone()),
                 root: None,
+                cache_home: Some(base.join("cache")),
             };
             Self { _tmp: tmp, ctx }
         }
