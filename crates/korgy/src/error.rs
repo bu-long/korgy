@@ -40,6 +40,69 @@ pub enum Error {
         path: PathBuf,
     },
 
+    /// A path given as a folder is outside the root.
+    #[error("{} is outside the Korgy root", path.display())]
+    NotInRoot {
+        /// The folder given.
+        path: PathBuf,
+    },
+
+    /// A path given as a folder is inside `.korgy/`.
+    #[error("{} is inside .korgy/, which holds Korgy's own data", path.display())]
+    InKorgyDir {
+        /// The folder given.
+        path: PathBuf,
+    },
+
+    /// A path given as a folder is not a directory.
+    #[error("{} is not a folder", path.display())]
+    NotADirectory {
+        /// The path given.
+        path: PathBuf,
+    },
+
+    /// A folder has several identity markers.
+    #[error("{} has several .= identity markers; run `gy scan` to resolve them", folder.display())]
+    MultipleMarkers {
+        /// The folder.
+        folder: PathBuf,
+    },
+
+    /// A folder's identity marker holds an invalid identifier.
+    #[error("invalid identity marker {}; run `gy scan` to resolve it", path.display())]
+    InvalidMarker {
+        /// The marker file.
+        path: PathBuf,
+        /// Why the identifier is invalid.
+        #[source]
+        source: IdError,
+    },
+
+    /// The same name is both added and removed in one command.
+    #[error("'{name}' is both added and removed")]
+    AddAndRemove {
+        /// The name, as given for adding.
+        name: String,
+    },
+
+    /// A name to add has an empty slug, so it could never be found.
+    #[error("'{name}' has no letters or digits, so it could never be searched")]
+    EmptySlug {
+        /// The name.
+        name: String,
+    },
+
+    /// A new identifier's metadata directory appeared before it was used.
+    #[error("identifier {id} is already in use; try again")]
+    IdInUse {
+        /// The identifier.
+        id: crate::id::Id,
+    },
+
+    /// No unused identifier was found after several attempts.
+    #[error("cannot find an unused identifier")]
+    NoFreeId,
+
     /// The operating system's random number generator failed.
     #[error("cannot read the system random number generator")]
     Random(#[source] getrandom::Error),
@@ -79,8 +142,18 @@ impl Error {
             // invalid ones found on disk are reported by `gy scan`, not
             // returned as errors.
             Self::Name(_) | Self::Id(_) => ErrorKind::Usage,
-            // The user named this directory with --root.
-            Self::NotARoot { .. } => ErrorKind::Usage,
+            // The user named these paths or names.
+            Self::NotARoot { .. }
+            | Self::NotInRoot { .. }
+            | Self::InKorgyDir { .. }
+            | Self::NotADirectory { .. }
+            | Self::AddAndRemove { .. }
+            | Self::EmptySlug { .. } => ErrorKind::Usage,
+            // The folder's state must be resolved before it can change.
+            Self::MultipleMarkers { .. } | Self::InvalidMarker { .. } | Self::IdInUse { .. } => {
+                ErrorKind::Conflict
+            }
+            Self::NoFreeId => ErrorKind::Failure,
             // Not NotFound: exit code 3 means a folder, alias or tag was not
             // found, and scripts must not mistake a missing root for that.
             Self::RootNotFound { .. } | Self::Random(_) | Self::Io { .. } => ErrorKind::Failure,

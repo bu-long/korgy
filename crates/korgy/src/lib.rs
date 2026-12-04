@@ -8,6 +8,7 @@ pub mod id;
 pub mod name;
 pub mod root;
 pub mod slug;
+pub mod store;
 
 pub use error::{Error, ErrorKind, Result};
 
