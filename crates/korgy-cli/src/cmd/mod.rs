@@ -7,7 +7,7 @@ use korgy::index::{Index, Report};
 use korgy::root::Root;
 use korgy::store::{Attr, Plan};
 
-use crate::cli::Command;
+use crate::cli::{Command, GetResource};
 use crate::error::CliError;
 
 pub mod edit;
@@ -121,6 +121,8 @@ pub enum Output {
     Init(init::Initialized),
     Edit(edit::Edited),
     Folders(get::FolderList),
+    Tags(get::TagList),
+    Aliases(get::AliasList),
     Scan(Report),
     Version(&'static str),
 }
@@ -152,10 +154,18 @@ pub fn run(command: Command, ctx: &Context) -> Result<Response, CliError> {
         Command::Init { path } => init::run(ctx, path.as_deref()).map(|i| plain(Output::Init(i))),
         Command::Tag(args) => edit(edit::What::Tag, &args, false),
         Command::Alias { edit: args, force } => edit(edit::What::Alias, &args, force),
-        Command::Get(args) => get::run(ctx, &args).map(|(list, warnings)| Response {
-            output: Output::Folders(list),
-            warnings,
-        }),
+        Command::Get { resource } => {
+            let (output, warnings) = match resource {
+                GetResource::Folder(args) => {
+                    get::run(ctx, &args).map(|(l, w)| (Output::Folders(l), w))
+                }
+                GetResource::Tags(args) => get::tags(ctx, &args).map(|(l, w)| (Output::Tags(l), w)),
+                GetResource::Aliases(args) => {
+                    get::aliases(ctx, &args).map(|(l, w)| (Output::Aliases(l), w))
+                }
+            }?;
+            Ok(Response { output, warnings })
+        }
         Command::Scan { full } => scan::run(ctx, full).map(|r| plain(Output::Scan(r))),
         Command::Version => Ok(plain(Output::Version(env!("CARGO_PKG_VERSION")))),
     }

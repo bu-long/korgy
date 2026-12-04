@@ -591,3 +591,53 @@ mod search {
         assert_eq!(find(&fx, exact_case), ["Clients/ACME"]);
     }
 }
+
+mod listings {
+    use super::*;
+
+    #[test]
+    fn tags_with_folder_counts() {
+        let fx = Fixture::new(&["a", "b", "c"]);
+        fx.tag("a", &[tag("Client"), tag("active")]);
+        fx.tag("b", &[tag("client")]);
+        let c = fx.tag("c", &[tag("orphan-only")]);
+        fs::remove_file(fx.path("c").join(c.marker_name())).unwrap();
+        fx.scan();
+        let tags = fx.index().tags().unwrap();
+        let summary: Vec<_> = tags.iter().map(|t| (t.name.as_str(), t.folders)).collect();
+        // Spellings merge by slug; tags on orphaned metadata are not listed.
+        assert_eq!(summary, [("active", 1), ("Client", 2)]);
+    }
+
+    #[test]
+    fn aliases_with_folders_and_duplicates() {
+        let fx = Fixture::new(&["a", "b", "c"]);
+        let a = fx.tag("a", &[alias("acme")]);
+        let b = fx.tag("b", &[tag("t")]);
+        fs::write(fx.root.meta_dir(&b).join("@ACME"), "").unwrap();
+        let c = fx.tag("c", &[alias("solo")]);
+        fs::remove_file(fx.path("c").join(c.marker_name())).unwrap();
+        fx.scan();
+
+        let aliases = fx.index().aliases().unwrap();
+        let summary: Vec<_> = aliases
+            .iter()
+            .map(|e| {
+                (
+                    e.name.as_str(),
+                    e.path.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                    e.duplicate,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("acme", Some("a".to_owned()), true),
+                ("ACME", Some("b".to_owned()), true),
+                ("solo", None, false),
+            ]
+        );
+        assert_eq!(aliases[0].id, a);
+    }
+}

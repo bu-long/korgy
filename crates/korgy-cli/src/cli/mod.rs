@@ -33,8 +33,11 @@ pub enum Command {
         #[arg(long)]
         force: bool,
     },
-    /// Search folders by name, alias or tag.
-    Get(GetArgs),
+    /// Search folders, or list tags or aliases.
+    Get {
+        #[command(subcommand)]
+        resource: GetResource,
+    },
     /// Update the cache from the filesystem and report changes made
     /// outside Korgy.
     Scan {
@@ -53,6 +56,31 @@ pub enum FolderResource {
     Folder,
 }
 
+/// Resources of `gy get` (SPEC §4, §5.1, §5.5).
+#[derive(Debug, Subcommand)]
+pub enum GetResource {
+    /// Search folders by name, alias or tag.
+    #[command(visible_aliases = ["folders", "fo"])]
+    Folder(GetArgs),
+    /// List every tag, with how many folders carry it.
+    #[command(visible_alias = "tag")]
+    Tags(ListArgs),
+    /// List every alias with its folder; duplicates are flagged.
+    #[command(visible_alias = "alias")]
+    Aliases(ListArgs),
+}
+
+/// Options shared by listings (SPEC §4.1).
+#[derive(Debug, Args)]
+pub struct ListArgs {
+    /// Output format.
+    #[arg(short = 'o', long, value_enum, default_value_t = OutputFormat::Text)]
+    pub output: OutputFormat,
+    /// Omit the table header.
+    #[arg(long)]
+    pub no_headers: bool,
+}
+
 /// Output format of listings (SPEC §4.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum OutputFormat {
@@ -62,7 +90,7 @@ pub enum OutputFormat {
     Wide,
     Json,
     Yaml,
-    /// One root-relative path per line.
+    /// One name per line (for folders, the root-relative path).
     Name,
 }
 
@@ -84,9 +112,6 @@ pub enum MatchField {
 #[derive(Debug, Args)]
 #[command(group(ArgGroup::new("position").args(["exact", "prefix", "suffix", "glob", "regex"])))]
 pub struct GetArgs {
-    /// Resource type: folder (also folders, fo).
-    pub resource: FolderResource,
-
     /// Text to find in names, aliases and tags; without it, every folder.
     pub query: Option<String>,
 
@@ -127,12 +152,8 @@ pub struct GetArgs {
     #[arg(long, value_name = "N")]
     pub max_depth: Option<usize>,
 
-    /// Output format.
-    #[arg(short = 'o', long, value_enum, default_value_t = OutputFormat::Text)]
-    pub output: OutputFormat,
-    /// Omit the table header.
-    #[arg(long)]
-    pub no_headers: bool,
+    #[command(flatten)]
+    pub list: ListArgs,
     /// Sort the results.
     #[arg(long, value_enum, default_value_t = SortBy::Path, value_name = "COLUMN")]
     pub sort_by: SortBy,
