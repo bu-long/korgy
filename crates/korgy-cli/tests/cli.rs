@@ -415,6 +415,54 @@ fn get_tags_and_aliases() {
 }
 
 #[test]
+fn scan_prune_deletes_orphans_and_logs() {
+    let (_t, base) = tmp(&["r/a"]);
+    let root = base.join("r");
+    assert_eq!(gy(&root, &base, &["init"]).code, 0);
+    assert_eq!(gy(&root, &base, &["alias", "fo", "a", "acme"]).code, 0);
+    // The folder disappears; its metadata stays behind, orphaned.
+    fs::remove_dir_all(root.join("a")).unwrap();
+
+    let r = gy(&root, &base, &["scan"]);
+    assert!(
+        r.stdout.contains("`gy scan --prune` deletes it"),
+        "{}",
+        r.stdout
+    );
+
+    // Tests run without a terminal: --yes is required.
+    let r = gy(&root, &base, &["scan", "--prune"]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(r.stderr.contains("add --yes"), "{}", r.stderr);
+    assert_eq!(fs::read_dir(root.join(".korgy/byid")).unwrap().count(), 1);
+
+    let r = gy(&root, &base, &["scan", "--prune", "--yes"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(
+        r.stdout.contains("pruned           .korgy/byid/"),
+        "{}",
+        r.stdout
+    );
+    assert!(r.stdout.ends_with("(@acme)\n"), "{}", r.stdout);
+    assert_eq!(fs::read_dir(root.join(".korgy/byid")).unwrap().count(), 0);
+
+    let logs: Vec<_> = fs::read_dir(root.join(".korgy/log")).unwrap().collect();
+    assert_eq!(logs.len(), 1);
+    let entry = fs::read_to_string(logs[0].as_ref().unwrap().path()).unwrap();
+    assert!(
+        entry.contains(r#""action":"prune""#) && entry.contains(r#""removed":["@acme"]"#),
+        "{entry}"
+    );
+
+    assert_eq!(
+        gy(&root, &base, &["get", "aliases", "-o", "name"]).stdout,
+        ""
+    );
+    // --yes alone makes no sense.
+    assert_eq!(gy(&root, &base, &["scan", "--yes"]).code, 2);
+}
+
+#[test]
 fn scan_needs_a_root_id() {
     let (_t, base) = tmp(&["r/.korgy"]);
     let r = gy(&base.join("r"), &base, &["scan"]);

@@ -12,7 +12,14 @@ mod render;
 
 fn main() -> ExitCode {
     let cli = cli::Cli::parse();
-    let result = cmd::Context::from_env(cli.root).and_then(|ctx| cmd::run(cli.command, &ctx));
+    let result = cmd::Context::from_env(cli.root).and_then(|mut ctx| {
+        // Questions go to stderr and answers come from stdin: both must be
+        // a terminal, or destructive commands need --yes.
+        if io::stdin().is_terminal() && io::stderr().is_terminal() {
+            ctx.prompt = Some(render::confirm);
+        }
+        cmd::run(cli.command, &ctx)
+    });
     match result {
         Ok(response) => {
             let mut stderr = io::stderr().lock();

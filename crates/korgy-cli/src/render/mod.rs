@@ -8,7 +8,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::time::Duration;
 
-use korgy::index::Report;
+use crate::cmd::scan::Scanned;
 use korgy::store::AttrKind;
 
 use crate::cmd::edit::{Edited, What};
@@ -55,12 +55,13 @@ pub fn output(out: &mut impl Write, result: &Output, opts: &Options) -> io::Resu
         Output::Folders(list) => folders::render(out, list, opts),
         Output::Tags(list) => lists::tags(out, list, opts),
         Output::Aliases(list) => lists::aliases(out, list, opts),
-        Output::Scan(r) => scanned(out, r),
+        Output::Scan(s) => scanned(out, s),
         Output::Version(v) => writeln!(out, "gy {v}"),
     }
 }
 
-fn scanned(out: &mut impl Write, r: &Report) -> io::Result<()> {
+fn scanned(out: &mut impl Write, s: &Scanned) -> io::Result<()> {
+    let r = &s.report;
     let plural = if r.folders == 1 { "" } else { "s" };
     if r.is_clean() {
         let note = if r.compared {
@@ -111,10 +112,20 @@ fn scanned(out: &mut impl Write, r: &Report) -> io::Result<()> {
         writeln!(out, "invalid marker   {}", p.display())?;
     }
     for id in &r.orphans {
-        writeln!(
-            out,
-            "orphaned         .korgy/byid/{id} (no folder has this identifier)"
-        )?;
+        match s.pruned.iter().find(|p| p.id == *id) {
+            Some(p) => writeln!(
+                out,
+                "pruned           .korgy/byid/{id} ({})",
+                p.removed.join(", ")
+            )?,
+            None => writeln!(
+                out,
+                "orphaned         .korgy/byid/{id} (no folder has this identifier; `gy scan --prune` deletes it)"
+            )?,
+        }
+    }
+    if s.prune_declined {
+        writeln!(out, "prune cancelled: nothing was deleted")?;
     }
     for c in &r.alias_conflicts {
         let ids: Vec<_> = c.ids.iter().map(ToString::to_string).collect();
@@ -176,7 +187,22 @@ pub fn warning(err: &mut impl Write, w: &Warning) -> io::Result<()> {
             err,
             "gy: warning: the change was made but the cache was not updated ({reason}); the next `gy scan` will report it"
         ),
+        Warning::NotLogged { id, reason } => writeln!(
+            err,
+            "gy: warning: the metadata of {id} was deleted but could not be recorded in .korgy/log/ ({reason})"
+        ),
     }
+}
+
+/// Asks a yes/no question on stderr and reads the answer from stdin;
+/// anything but `y` or `yes` is no.
+pub fn confirm(question: &str) -> io::Result<bool> {
+    let mut err = io::stderr().lock();
+    write!(err, "{question} [y/N] ")?;
+    err.flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
 }
 
 /// A duration in the largest whole unit: `3 days`, `1 hour`, `5 minutes`.
@@ -256,7 +282,9 @@ mod tests {
 
     #[test]
     fn scan_report() {
+        use crate::cmd::scan::Pruned;
         use korgy::id::Id;
+        use korgy::index::Report;
         use korgy::index::{Deleted, Moved};
         let id = Id::parse("k3f9x2m7q8ab").unwrap();
         let clean = Report {
@@ -264,8 +292,15 @@ mod tests {
             compared: true,
             ..Report::default()
         };
+        let scan = |report: Report, pruned: Vec<Pruned>, declined: bool| {
+            Output::Scan(Box::new(Scanned {
+                report,
+                pruned,
+                prune_declined: declined,
+            }))
+        };
         assert_eq!(
-            render(&Output::Scan(clean.clone())),
+            render(&scan(clean.clone(), vec![], false)),
             "scanned 1 folder: no changes\n"
         );
         let first = Report {
@@ -274,7 +309,7 @@ mod tests {
             ..clean.clone()
         };
         assert_eq!(
-            render(&Output::Scan(first)),
+            render(&scan(first, vec![], false)),
             "scanned 3 folders: cache rebuilt\n"
         );
         let changed = Report {
@@ -288,15 +323,27 @@ mod tests {
                 id: id.clone(),
                 path: PathBuf::from("c"),
             }],
-            orphans: vec![id],
+            orphans: vec![id.clone()],
             ..clean
         };
         assert_eq!(
-            render(&Output::Scan(changed)),
+            render(&scan(changed.clone(), vec![], false)),
             "scanned 2 folders\n\
              moved            a → b/a\n\
              deleted          c\n\
-             orphaned         .korgy/byid/k3f9x2m7q8ab (no folder has this identifier)\n"
+             orphaned         .korgy/byid/k3f9x2m7q8ab (no folder has this identifier; `gy scan --prune` deletes it)\n"
+        );
+        let pruned = vec![Pruned {
+            id,
+            removed: vec!["#old".into(), "@gone".into()],
+        }];
+        assert!(
+            render(&scan(changed.clone(), pruned, false))
+                .ends_with("pruned           .korgy/byid/k3f9x2m7q8ab (#old, @gone)\n")
+        );
+        assert!(
+            render(&scan(changed, vec![], true))
+                .ends_with("prune cancelled: nothing was deleted\n")
         );
     }
 

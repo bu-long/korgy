@@ -1,6 +1,6 @@
 # Korgy — design
 
-> v0.2. Implements `SPEC.md` v0.7. Every choice marked
+> v0.3. Implements `SPEC.md` v0.9. Every choice marked
 > **(proposal)** is open to discussion; the others follow directly from the spec.
 
 ## 1. Principles
@@ -76,7 +76,29 @@ by v1.
 - **Attribute files** are created with `O_CREAT|O_EXCL` (idempotent: "already
   exists" is success) and removed with `unlink`. They are never rewritten.
 - **Slug identity**: before creating `#Client`, `gy` lists the directory and
-  compares slugs, so it never creates `#client` next to `#Client`.
+  compares slugs, so it never creates `#client` next to `#Client`. Tags are
+  written in lower case (`#client`), aliases as typed (SPEC §3.2).
+
+### 4.1 Pruning and the log
+
+- **Pruning** (`gy scan --prune`): after a scan, the identifiers with a
+  `.korgy/byid/<id>/` directory but no folder carrying them are orphans.
+  With confirmation on a terminal, or `--yes` (required without one), `gy`
+  deletes each orphan's **whole metadata directory**, then records it.
+  Never automatic: metadata often looks orphaned only because the sync
+  tool has not delivered the folder's marker yet.
+- **Log**: `.korgy/log/`, inside the root so it travels with it and every
+  machine sees what was deleted. One file per entry,
+  `<YYYYMMDDTHHMMSSZ>-<random id>.json`: names sort chronologically and two
+  machines never write the same file, so synchronization never conflicts.
+  Each file holds one JSON object:
+  ```json
+  {"time":"2026-12-04T10:15:00Z","action":"prune","id":"k3f9x2m7q8ab","removed":["#client","@acme"]}
+  ```
+  `action` is `prune` for now; other destructive actions will add values.
+- **Order**: delete, then log. If the log entry cannot be written, the
+  deletion stands and `gy` warns; the cache forgets the identifier's
+  attributes either way.
 
 ## 5. Slug implementation
 
@@ -195,6 +217,10 @@ give the same slug.
 - Two crates: `korgy` (library) and `korgy-cli` (binary `gy`).
 - SQLite (`rusqlite`, bundled) for the cache.
 - Root identity stored in `.korgy/root`.
+- Tags stored and shown in lower case (owner's decision, 2026-12-04).
+- `gy scan --prune` deletes orphaned metadata directories after
+  confirmation and records each deletion in `.korgy/log/` (owner's
+  decision, 2026-12-04; §4.1).
 - MSRV: latest stable Rust minus two releases.
 - License: BSD-2-Clause, for the project; dependencies must use compatible
   permissive licenses (checked with `cargo deny`).
