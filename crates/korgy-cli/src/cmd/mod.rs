@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use korgy::index::{Index, Report};
+use korgy::index::Index;
 use korgy::root::Root;
 use korgy::store::{Attr, Plan};
 
@@ -28,6 +28,9 @@ pub struct Context {
     /// Age after which answers from the cache come with a warning
     /// (SPEC §6).
     pub stale_after: Duration,
+    /// Asks the user a yes/no question; `None` when stdin or stderr is
+    /// not a terminal, so destructive commands need `--yes`.
+    pub prompt: Option<fn(&str) -> std::io::Result<bool>>,
 }
 
 /// Default for [`Context::stale_after`], until the user configuration
@@ -42,6 +45,8 @@ pub enum Warning {
     StaleCache { age: Duration },
     /// The filesystem changed but the cache could not be updated.
     CacheNotUpdated { reason: String },
+    /// Metadata was pruned but the log entry could not be written.
+    NotLogged { id: korgy::id::Id, reason: String },
 }
 
 /// A command's result and its warnings.
@@ -60,6 +65,7 @@ impl Context {
             root,
             cache_home: cache_home(home.as_deref()),
             stale_after: STALE_AFTER,
+            prompt: None,
         })
     }
 
@@ -123,7 +129,8 @@ pub enum Output {
     Folders(get::FolderList),
     Tags(get::TagList),
     Aliases(get::AliasList),
-    Scan(Report),
+    // Boxed: a scan report is much larger than the other outputs.
+    Scan(Box<scan::Scanned>),
     Version(&'static str),
 }
 
@@ -166,7 +173,12 @@ pub fn run(command: Command, ctx: &Context) -> Result<Response, CliError> {
             }?;
             Ok(Response { output, warnings })
         }
-        Command::Scan { full } => scan::run(ctx, full).map(|r| plain(Output::Scan(r))),
+        Command::Scan { full, prune, yes } => {
+            scan::run(ctx, full, prune, yes).map(|(s, warnings)| Response {
+                output: Output::Scan(Box::new(s)),
+                warnings,
+            })
+        }
         Command::Version => Ok(plain(Output::Version(env!("CARGO_PKG_VERSION")))),
     }
 }

@@ -6,11 +6,13 @@
 pub mod error;
 pub mod id;
 pub mod index;
+pub mod log;
 pub mod name;
 pub mod query;
 pub mod root;
 pub mod slug;
 pub mod store;
+pub mod time;
 
 pub use error::{Error, ErrorKind, Result};
 

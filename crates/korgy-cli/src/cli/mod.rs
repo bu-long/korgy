@@ -44,6 +44,13 @@ pub enum Command {
         /// Rebuild the cache from scratch, without a change report.
         #[arg(long)]
         full: bool,
+        /// Delete the metadata of identifiers no folder carries, after
+        /// confirmation, and record it in .korgy/log/.
+        #[arg(long)]
+        prune: bool,
+        /// Do not ask for confirmation (required without a terminal).
+        #[arg(long, requires = "prune")]
+        yes: bool,
     },
     /// Print the version.
     Version,
