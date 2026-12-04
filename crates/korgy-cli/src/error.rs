@@ -1,0 +1,48 @@
+//! Errors of the command line, on top of the library's.
+
+use std::io;
+
+use korgy::ErrorKind;
+use korgy::name::NameError;
+
+#[derive(Debug, thiserror::Error)]
+pub enum CliError {
+    #[error(transparent)]
+    Korgy(#[from] korgy::Error),
+
+    #[error("invalid {what} '{arg}': {reason}")]
+    InvalidName {
+        what: &'static str,
+        arg: String,
+        reason: NameError,
+    },
+
+    #[error(
+        "alias references like '@{0}' are not supported yet (they need the cache); give the folder's path"
+    )]
+    AliasRefUnsupported(String),
+
+    #[error("cannot determine the current directory")]
+    CurrentDir(#[source] io::Error),
+}
+
+impl CliError {
+    pub fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Korgy(e) => e.kind(),
+            Self::InvalidName { .. } | Self::AliasRefUnsupported(_) => ErrorKind::Usage,
+            Self::CurrentDir(_) => ErrorKind::Failure,
+        }
+    }
+}
+
+/// Exit code of an error kind (SPEC §7).
+pub fn exit_code(kind: ErrorKind) -> u8 {
+    match kind {
+        ErrorKind::Usage => 2,
+        ErrorKind::NotFound => 3,
+        ErrorKind::Ambiguous => 4,
+        ErrorKind::Conflict => 5,
+        _ => 1,
+    }
+}

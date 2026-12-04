@@ -12,7 +12,12 @@ name = "gy"
 path = "src/main.rs"
 
 [dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
 korgy = { path = "../korgy" }
+thiserror = "2.0.21"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"

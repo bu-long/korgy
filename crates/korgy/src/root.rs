@@ -16,6 +16,9 @@ pub const KORGY_DIR: &str = ".korgy";
 /// Name of the metadata directory inside [`KORGY_DIR`].
 pub const BYID_DIR: &str = "byid";
 
+/// Name of the file inside [`KORGY_DIR`] holding the root's identifier.
+pub const ROOT_FILE: &str = "root";
+
 /// A Korgy root: a directory containing `.korgy/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Root {
@@ -58,6 +61,50 @@ impl Root {
         Err(Error::RootNotFound { start })
     }
 
+    /// Makes the existing directory `path` a root (`gy init`): creates
+    /// `.korgy/` and writes a new root identifier to `.korgy/root`
+    /// (DESIGN §3).
+    ///
+    /// A `.korgy/` made by hand, without `.korgy/root`, is completed. A
+    /// directory that already has `.korgy/root` is refused. `path` itself is
+    /// not created: `gy` writes nothing outside `.korgy/` but markers.
+    pub fn init(path: &Path) -> Result<Self> {
+        let path = canonicalize(path)?;
+        if !fs::metadata(&path).map_err(io_err(&path))?.is_dir() {
+            return Err(Error::NotADirectory { path });
+        }
+        let root = Self { path };
+        let korgy = root.korgy_dir();
+        match fs::create_dir(&korgy) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+                return Err(Error::Io {
+                    path: korgy,
+                    source: e,
+                });
+            }
+            _ => {}
+        }
+        let file = korgy.join(ROOT_FILE);
+        let mut out = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file)
+        {
+            Ok(out) => out,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(Error::AlreadyRoot { path: root.path });
+            }
+            Err(source) => return Err(Error::Io { path: file, source }),
+        };
+        let id = Id::generate()?;
+        if let Err(source) = io::Write::write_all(&mut out, format!("{id}\n").as_bytes()) {
+            drop(out);
+            let _ = fs::remove_file(&file);
+            return Err(Error::Io { path: file, source });
+        }
+        Ok(root)
+    }
+
     /// Opens `path` as a root, without walking up (for `--root`).
     pub fn open(path: &Path) -> Result<Self> {
         let path = canonicalize(path)?;
@@ -90,10 +137,14 @@ impl Root {
 }
 
 fn canonicalize(path: &Path) -> Result<PathBuf> {
-    fs::canonicalize(path).map_err(|source| Error::Io {
+    fs::canonicalize(path).map_err(io_err(path))
+}
+
+fn io_err(path: &Path) -> impl FnOnce(io::Error) -> Error + '_ {
+    move |source| Error::Io {
         path: path.to_path_buf(),
         source,
-    })
+    }
 }
 
 /// Whether `dir` contains a `.korgy` directory (a symlink to one counts).
@@ -239,6 +290,52 @@ mod tests {
         let err = Root::open(&base.join("r/sub")).unwrap_err();
         assert!(matches!(&err, Error::NotARoot { path } if *path == base.join("r/sub")));
         assert_eq!(err.kind(), ErrorKind::Usage);
+    }
+
+    #[test]
+    fn init_creates_korgy_dir_and_root_id() {
+        let (_tmp, base) = tree(&["r"]);
+        let root = Root::init(&base.join("r")).unwrap();
+        assert_eq!(root.path(), base.join("r"));
+        let content = fs::read_to_string(base.join("r/.korgy/root")).unwrap();
+        let id = content.strip_suffix('\n').unwrap();
+        assert!(Id::parse(id).is_ok(), "{content:?}");
+        assert_eq!(Root::open(&base.join("r")).unwrap(), root);
+    }
+
+    #[test]
+    fn init_completes_a_hand_made_korgy_dir() {
+        let (_tmp, base) = tree(&["r/.korgy/byid"]);
+        Root::init(&base.join("r")).unwrap();
+        assert!(base.join("r/.korgy/root").is_file());
+        assert!(base.join("r/.korgy/byid").is_dir());
+    }
+
+    #[test]
+    fn init_refuses_an_existing_root() {
+        let (_tmp, base) = tree(&["r"]);
+        Root::init(&base.join("r")).unwrap();
+        let before = fs::read(base.join("r/.korgy/root")).unwrap();
+        let err = Root::init(&base.join("r")).unwrap_err();
+        assert!(matches!(&err, Error::AlreadyRoot { path } if *path == base.join("r")));
+        assert_eq!(err.kind(), ErrorKind::Conflict);
+        assert_eq!(fs::read(base.join("r/.korgy/root")).unwrap(), before);
+    }
+
+    #[test]
+    fn init_does_not_create_the_directory() {
+        let (_tmp, base) = tree(&[]);
+        let err = Root::init(&base.join("new")).unwrap_err();
+        assert!(matches!(err, Error::Io { .. }));
+        assert!(!base.join("new").exists());
+    }
+
+    #[test]
+    fn init_refuses_a_file() {
+        let (_tmp, base) = tree(&[]);
+        fs::write(base.join("f"), "").unwrap();
+        let err = Root::init(&base.join("f")).unwrap_err();
+        assert!(matches!(err, Error::NotADirectory { .. }));
     }
 
     #[test]

@@ -1,0 +1,289 @@
+//! `gy tag folder` and `gy alias folder` (SPEC §5.3–5.4).
+
+use std::path::{Path, PathBuf};
+
+use korgy::id::Id;
+use korgy::name::Name;
+use korgy::root::Root;
+use korgy::store::{self, Attr, AttrKind};
+
+use super::{Context, relative};
+use crate::cli::EditArgs;
+use crate::error::CliError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum What {
+    Tag,
+    Alias,
+}
+
+impl What {
+    fn kind(self) -> AttrKind {
+        match self {
+            Self::Tag => AttrKind::Tag,
+            Self::Alias => AttrKind::Alias,
+        }
+    }
+
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Tag => "tag",
+            Self::Alias => "alias",
+        }
+    }
+}
+
+/// The result of a tag or alias command. Paths are relative to the root.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Edited {
+    pub what: What,
+    pub folder: PathBuf,
+    pub id: Option<Id>,
+    pub dry_run: bool,
+    /// Marker and attribute files created (or that would be).
+    pub created: Vec<PathBuf>,
+    /// Attribute files removed (or that would be).
+    pub removed: Vec<PathBuf>,
+}
+
+impl Edited {
+    pub fn is_unchanged(&self) -> bool {
+        self.created.is_empty() && self.removed.is_empty()
+    }
+}
+
+pub fn run(ctx: &Context, what: What, args: &EditArgs, force: bool) -> Result<Edited, CliError> {
+    let (add, remove) = parse_names(what, &args.names)?;
+    let root = ctx.root()?;
+    let folder = resolve(ctx, &root, &args.reference)?;
+    let plan = store::plan(&root, &folder, &add, &remove)?;
+
+    if what == What::Alias && !force {
+        // The folder's own identifier, if it already had one.
+        let own = plan
+            .new_marker
+            .is_none()
+            .then_some(plan.id.as_ref())
+            .flatten();
+        for a in &add {
+            let mut owners = store::alias_owners(&root, &a.name)?;
+            owners.retain(|o| Some(o) != own);
+            if !owners.is_empty() {
+                return Err(korgy::Error::AliasInUse {
+                    name: a.name.to_string(),
+                    owners,
+                }
+                .into());
+            }
+        }
+    }
+
+    if !args.dry_run {
+        store::apply(&root, &plan)?;
+    }
+
+    let rel = |p: &PathBuf| relative(&root, p).to_path_buf();
+    Ok(Edited {
+        what,
+        folder: rel(&plan.folder),
+        id: plan.id.clone(),
+        dry_run: args.dry_run,
+        created: plan
+            .new_marker
+            .iter()
+            .chain(&plan.create)
+            .map(rel)
+            .collect(),
+        removed: plan.remove.iter().map(rel).collect(),
+    })
+}
+
+/// Splits command-line names into additions and removals: a trailing `-`
+/// removes (`archived-`), as `kubectl label` does.
+fn parse_names(what: What, args: &[String]) -> Result<(Vec<Attr>, Vec<Attr>), CliError> {
+    let (mut add, mut remove) = (Vec::new(), Vec::new());
+    for arg in args {
+        let (list, raw) = match arg.strip_suffix('-') {
+            Some(base) if !base.is_empty() => (&mut remove, base),
+            _ => (&mut add, arg.as_str()),
+        };
+        let name = Name::new(raw).map_err(|reason| CliError::InvalidName {
+            what: what.noun(),
+            arg: arg.clone(),
+            reason,
+        })?;
+        list.push(Attr {
+            kind: what.kind(),
+            name,
+        });
+    }
+    Ok((add, remove))
+}
+
+/// Resolves a folder reference (DESIGN §8): a path relative to the current
+/// directory if it exists there, otherwise relative to the root.
+fn resolve(ctx: &Context, root: &Root, reference: &Path) -> Result<PathBuf, CliError> {
+    if let Some(alias) = reference.to_str().and_then(|s| s.strip_prefix('@')) {
+        return Err(CliError::AliasRefUnsupported(alias.to_owned()));
+    }
+    let from_cwd = ctx.cwd.join(reference);
+    if reference.is_absolute() || from_cwd.exists() {
+        Ok(from_cwd)
+    } else {
+        Ok(root.path().join(reference))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::FolderResource;
+    use korgy::ErrorKind;
+    use std::fs;
+    use tempfile::TempDir;
+
+    struct Fixture {
+        _tmp: TempDir,
+        ctx: Context,
+    }
+
+    impl Fixture {
+        /// A root with folders, the current directory at the root.
+        fn new(dirs: &[&str]) -> Self {
+            let tmp = TempDir::new().unwrap();
+            let base = fs::canonicalize(tmp.path()).unwrap();
+            Root::init(&base).unwrap();
+            for d in dirs {
+                fs::create_dir_all(base.join(d)).unwrap();
+            }
+            let ctx = Context {
+                cwd: base.clone(),
+                home: Some(base),
+                root: None,
+            };
+            Self { _tmp: tmp, ctx }
+        }
+
+        fn run(
+            &self,
+            what: What,
+            folder: &str,
+            names: &[&str],
+            force: bool,
+        ) -> Result<Edited, CliError> {
+            let args = EditArgs {
+                resource: FolderResource::Folder,
+                reference: PathBuf::from(folder),
+                names: names.iter().map(|s| s.to_string()).collect(),
+                dry_run: false,
+            };
+            run(&self.ctx, what, &args, force)
+        }
+    }
+
+    #[test]
+    fn trailing_dash_removes() {
+        let (add, remove) = parse_names(
+            What::Tag,
+            &["client".into(), "archived-".into(), "-".into()],
+        )
+        .unwrap();
+        let names = |v: &[Attr]| v.iter().map(|a| a.name.to_string()).collect::<Vec<_>>();
+        assert_eq!(names(&add), ["client", "-"]);
+        assert_eq!(names(&remove), ["archived"]);
+    }
+
+    #[test]
+    fn invalid_name_is_a_usage_error() {
+        let err = parse_names(What::Alias, &["a/b".into()]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Usage);
+        assert_eq!(
+            err.to_string(),
+            "invalid alias 'a/b': name contains forbidden character '/'"
+        );
+    }
+
+    #[test]
+    fn tag_then_untag() {
+        let fx = Fixture::new(&["Clients/ACME"]);
+        let out = fx
+            .run(What::Tag, "Clients/ACME", &["client"], false)
+            .unwrap();
+        assert_eq!(out.folder, PathBuf::from("Clients/ACME"));
+        let id = out.id.clone().unwrap();
+        assert_eq!(
+            out.created,
+            [
+                PathBuf::from(format!("Clients/ACME/.={id}")),
+                PathBuf::from(format!(".korgy/byid/{id}/#client")),
+            ]
+        );
+        let out = fx
+            .run(What::Tag, "Clients/ACME", &["client-"], false)
+            .unwrap();
+        assert_eq!(
+            out.removed,
+            [PathBuf::from(format!(".korgy/byid/{id}/#client"))]
+        );
+        assert!(
+            fx.run(What::Tag, "Clients/ACME", &["client-"], false)
+                .unwrap()
+                .is_unchanged()
+        );
+    }
+
+    #[test]
+    fn paths_resolve_from_cwd_then_root() {
+        let mut fx = Fixture::new(&["Clients/ACME", "Other"]);
+        fx.ctx.cwd = fx.ctx.cwd.join("Clients");
+        // Relative to the current directory...
+        let out = fx.run(What::Tag, "ACME", &["x"], false).unwrap();
+        assert_eq!(out.folder, PathBuf::from("Clients/ACME"));
+        // ...or, if absent there, to the root.
+        let out = fx.run(What::Tag, "Other", &["x"], false).unwrap();
+        assert_eq!(out.folder, PathBuf::from("Other"));
+    }
+
+    #[test]
+    fn alias_must_be_unique_unless_forced() {
+        let fx = Fixture::new(&["a", "b"]);
+        fx.run(What::Alias, "a", &["acme"], false).unwrap();
+        // Re-adding to the same folder is fine.
+        assert!(
+            fx.run(What::Alias, "a", &["ACME"], false)
+                .unwrap()
+                .is_unchanged()
+        );
+        let err = fx.run(What::Alias, "b", &["Acme"], false).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Conflict);
+        assert!(
+            err.to_string().starts_with("alias 'Acme' is already used"),
+            "{err}"
+        );
+        let out = fx.run(What::Alias, "b", &["Acme"], true).unwrap();
+        assert_eq!(out.created.len(), 2);
+    }
+
+    #[test]
+    fn alias_references_are_not_supported_yet() {
+        let fx = Fixture::new(&[]);
+        let err = fx.run(What::Tag, "@acme", &["x"], false).unwrap_err();
+        assert!(matches!(&err, CliError::AliasRefUnsupported(a) if a == "acme"));
+        assert_eq!(err.kind(), ErrorKind::Usage);
+    }
+
+    #[test]
+    fn dry_run_changes_nothing() {
+        let fx = Fixture::new(&["a"]);
+        let args = EditArgs {
+            resource: FolderResource::Folder,
+            reference: PathBuf::from("a"),
+            names: vec!["x".into()],
+            dry_run: true,
+        };
+        let out = run(&fx.ctx, What::Tag, &args, false).unwrap();
+        assert!(out.dry_run);
+        assert_eq!(out.created.len(), 2);
+        assert_eq!(store::folder_id(&fx.ctx.cwd.join("a")).unwrap(), None);
+    }
+}
