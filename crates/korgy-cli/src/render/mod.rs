@@ -17,7 +17,10 @@ use crate::error::CliError;
 
 mod folders;
 mod lists;
+pub mod style;
 mod table;
+
+use style::{Style, paint};
 
 /// What rendering needs to know about stdout.
 #[derive(Debug, Clone, Copy, Default)]
@@ -26,13 +29,15 @@ pub struct Options {
     pub tty: bool,
     /// Terminal width to fit tables in, if known.
     pub width: Option<usize>,
+    /// Whether to use colors (SPEC §7).
+    pub color: bool,
 }
 
 impl Options {
     /// For stdout: on a terminal, the width is `COLUMNS` if set (so users
     /// can override it), else the terminal's own width; a pipe gets full
     /// rows.
-    pub fn for_stdout(tty: bool) -> Self {
+    pub fn for_stdout(tty: bool, color: bool) -> Self {
         let width = tty
             .then(|| {
                 let columns = std::env::var("COLUMNS").ok().and_then(|c| c.parse().ok());
@@ -43,7 +48,7 @@ impl Options {
             })
             .flatten()
             .filter(|w: &usize| *w > 0);
-        Self { tty, width }
+        Self { tty, width, color }
     }
 }
 
@@ -51,17 +56,26 @@ impl Options {
 pub fn output(out: &mut impl Write, result: &Output, opts: &Options) -> io::Result<()> {
     match result {
         Output::Init(i) => writeln!(out, "Initialized Korgy root in {}", i.path.display()),
-        Output::Edit(e) => edited(out, e),
+        Output::Edit(e) => edited(out, e, opts.color),
         Output::Folders(list) => folders::render(out, list, opts),
         Output::Tags(list) => lists::tags(out, list, opts),
         Output::Aliases(list) => lists::aliases(out, list, opts),
-        Output::Scan(s) => scanned(out, s),
+        Output::Scan(s) => scanned(out, s, opts.color),
         Output::Version(v) => writeln!(out, "gy {v}"),
     }
 }
 
-fn scanned(out: &mut impl Write, s: &Scanned) -> io::Result<()> {
+fn scanned(out: &mut impl Write, s: &Scanned, color: bool) -> io::Result<()> {
     let r = &s.report;
+    // A report line's label, padded to align the details; problems stand out.
+    let label = |text: &str, style: Option<Style>| {
+        let pad = " ".repeat(17usize.saturating_sub(text.len()));
+        match style {
+            Some(st) => format!("{}{pad}", paint(text, st, color)),
+            None => format!("{text}{pad}"),
+        }
+    };
+    let warn = Some(Style::Warning);
     let plural = if r.folders == 1 { "" } else { "s" };
     if r.is_clean() {
         let note = if r.compared {
@@ -75,18 +89,20 @@ fn scanned(out: &mut impl Write, s: &Scanned) -> io::Result<()> {
     for m in &r.moved {
         writeln!(
             out,
-            "moved            {} → {}",
+            "{}{} → {}",
+            label("moved", None),
             display_rel(&m.from),
             display_rel(&m.to)
         )?;
     }
     for d in &r.deleted {
-        writeln!(out, "deleted          {}", display_rel(&d.path))?;
+        writeln!(out, "{}{}", label("deleted", None), display_rel(&d.path))?;
     }
     for c in &r.attrs_added {
         writeln!(
             out,
-            "added            {}{} on {}",
+            "{}{}{} on {}",
+            label("added", None),
             prefix(c.kind),
             c.name,
             c.id
@@ -95,7 +111,8 @@ fn scanned(out: &mut impl Write, s: &Scanned) -> io::Result<()> {
     for c in &r.attrs_removed {
         writeln!(
             out,
-            "removed          {}{} on {}",
+            "{}{}{} on {}",
+            label("removed", None),
             prefix(c.kind),
             c.name,
             c.id
@@ -103,24 +120,32 @@ fn scanned(out: &mut impl Write, s: &Scanned) -> io::Result<()> {
     }
     for d in &r.duplicates {
         let paths: Vec<_> = d.paths.iter().map(|p| display_rel(p)).collect();
-        writeln!(out, "duplicate id     {} in {}", d.id, paths.join(", "))?;
+        writeln!(
+            out,
+            "{}{} in {}",
+            label("duplicate id", warn),
+            d.id,
+            paths.join(", ")
+        )?;
     }
     for p in &r.multiple_markers {
-        writeln!(out, "several markers  {}", display_rel(p))?;
+        writeln!(out, "{}{}", label("several markers", warn), display_rel(p))?;
     }
     for p in &r.invalid_markers {
-        writeln!(out, "invalid marker   {}", p.display())?;
+        writeln!(out, "{}{}", label("invalid marker", warn), p.display())?;
     }
     for id in &r.orphans {
         match s.pruned.iter().find(|p| p.id == *id) {
             Some(p) => writeln!(
                 out,
-                "pruned           .korgy/byid/{id} ({})",
+                "{}.korgy/byid/{id} ({})",
+                label("pruned", Some(Style::Error)),
                 p.removed.join(", ")
             )?,
             None => writeln!(
                 out,
-                "orphaned         .korgy/byid/{id} (no folder has this identifier; `gy scan --prune` deletes it)"
+                "{}.korgy/byid/{id} (no folder has this identifier; `gy scan --prune` deletes it)",
+                label("orphaned", warn)
             )?,
         }
     }
@@ -129,13 +154,24 @@ fn scanned(out: &mut impl Write, s: &Scanned) -> io::Result<()> {
     }
     for c in &r.alias_conflicts {
         let ids: Vec<_> = c.ids.iter().map(ToString::to_string).collect();
-        writeln!(out, "alias conflict   @{} on {}", c.slug, ids.join(", "))?;
+        writeln!(
+            out,
+            "{}@{} on {}",
+            label("alias conflict", warn),
+            c.slug,
+            ids.join(", ")
+        )?;
     }
     for p in &r.nested_roots {
-        writeln!(out, "nested root      {} (not scanned)", p.display())?;
+        writeln!(
+            out,
+            "{}{} (not scanned)",
+            label("nested root", None),
+            p.display()
+        )?;
     }
     for p in &r.unreadable {
-        writeln!(out, "unreadable       {}", display_rel(p))?;
+        writeln!(out, "{}{}", label("unreadable", warn), display_rel(p))?;
     }
     Ok(())
 }
@@ -144,8 +180,11 @@ fn prefix(kind: AttrKind) -> char {
     kind.prefix()
 }
 
-fn edited(out: &mut impl Write, e: &Edited) -> io::Result<()> {
-    let folder = format!("folder/{}", display_rel(&e.folder));
+fn edited(out: &mut impl Write, e: &Edited, color: bool) -> io::Result<()> {
+    let folder = format!(
+        "folder/{}",
+        paint(&display_rel(&e.folder), Style::Folder, color)
+    );
     if e.dry_run {
         for p in &e.created {
             writeln!(out, "would create {}", p.display())?;
@@ -176,20 +215,21 @@ fn display_rel(path: &Path) -> String {
 }
 
 /// Writes a warning to `err`.
-pub fn warning(err: &mut impl Write, w: &Warning) -> io::Result<()> {
+pub fn warning(err: &mut impl Write, w: &Warning, color: bool) -> io::Result<()> {
+    write!(err, "gy: {} ", paint("warning:", Style::Warning, color))?;
     match w {
         Warning::StaleCache { age } => writeln!(
             err,
-            "gy: warning: the cache was last updated {} ago; results may be out of date (run `gy scan`)",
+            "the cache was last updated {} ago; results may be out of date (run `gy scan`)",
             human_age(*age)
         ),
         Warning::CacheNotUpdated { reason } => writeln!(
             err,
-            "gy: warning: the change was made but the cache was not updated ({reason}); the next `gy scan` will report it"
+            "the change was made but the cache was not updated ({reason}); the next `gy scan` will report it"
         ),
         Warning::NotLogged { id, reason } => writeln!(
             err,
-            "gy: warning: the metadata of {id} was deleted but could not be recorded in .korgy/log/ ({reason})"
+            "the metadata of {id} was deleted but could not be recorded in .korgy/log/ ({reason})"
         ),
     }
 }
@@ -220,8 +260,8 @@ fn human_age(age: Duration) -> String {
 
 /// Writes an error and its causes to `err`: a one-line summary, then the
 /// cause chain (SPEC §7).
-pub fn error(err: &mut impl Write, e: &CliError) -> io::Result<()> {
-    writeln!(err, "gy: error: {e}")?;
+pub fn error(err: &mut impl Write, e: &CliError, color: bool) -> io::Result<()> {
+    writeln!(err, "gy: {} {e}", paint("error:", Style::Error, color))?;
     let mut source = e.source();
     while let Some(cause) = source {
         writeln!(err, "  caused by: {cause}")?;
@@ -355,6 +395,7 @@ mod tests {
             &Warning::StaleCache {
                 age: Duration::from_secs(3 * 86_400 + 5),
             },
+            false,
         )
         .unwrap();
         assert_eq!(
@@ -379,10 +420,17 @@ mod tests {
             source: io,
         });
         let mut buf = Vec::new();
-        error(&mut buf, &e).unwrap();
+        error(&mut buf, &e, false).unwrap();
         assert_eq!(
             String::from_utf8(buf).unwrap(),
             "gy: error: cannot access /r/x\n  caused by: denied\n"
+        );
+        let mut buf = Vec::new();
+        error(&mut buf, &e, true).unwrap();
+        assert!(
+            String::from_utf8(buf)
+                .unwrap()
+                .starts_with("gy: \x1b[1;31merror:\x1b[0m cannot access /r/x\n")
         );
     }
 }

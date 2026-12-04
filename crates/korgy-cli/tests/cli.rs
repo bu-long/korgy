@@ -463,6 +463,65 @@ fn scan_prune_deletes_orphans_and_logs() {
 }
 
 #[test]
+fn colors() {
+    let (_t, base) = tmp(&["r/ACME"]);
+    let root = base.join("r");
+    assert_eq!(gy(&root, &base, &["init"]).code, 0);
+    assert_eq!(gy(&root, &base, &["tag", "fo", "ACME", "client"]).code, 0);
+    let esc = |s: &str| s.contains('\x1b');
+
+    // Tests run without a terminal: no colors by default.
+    assert!(!esc(&gy(&root, &base, &["get", "fo"]).stdout));
+    let r = gy(&root, &base, &["get", "fo", "--color", "always"]);
+    assert!(r.stdout.contains("\x1b[1;34mACME\x1b[0m"), "{:?}", r.stdout);
+    assert!(r.stdout.contains("\x1b[32mclient\x1b[0m"), "{:?}", r.stdout);
+    // Structured output is never colored.
+    assert!(!esc(&gy(
+        &root,
+        &base,
+        &["get", "fo", "-o", "json", "--color", "always"]
+    )
+    .stdout));
+    assert!(!esc(&gy(
+        &root,
+        &base,
+        &["get", "fo", "-o", "name", "--color", "always"]
+    )
+    .stdout));
+    // Errors too.
+    let r = gy(
+        &root,
+        &base,
+        &["tag", "fo", "@nope", "x", "--color", "always"],
+    );
+    assert!(
+        r.stderr.starts_with("gy: \x1b[1;31merror:\x1b[0m"),
+        "{:?}",
+        r.stderr
+    );
+
+    // CLICOLOR_FORCE turns colors on without a terminal; NO_COLOR wins.
+    let with_env = |vars: &[(&str, &str)]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_gy"));
+        cmd.args(["get", "fo"])
+            .current_dir(&root)
+            .env("HOME", &base)
+            .env_remove("XDG_CACHE_HOME")
+            .env_remove("NO_COLOR")
+            .env_remove("CLICOLOR_FORCE");
+        for (k, v) in vars {
+            cmd.env(k, v);
+        }
+        String::from_utf8(cmd.output().unwrap().stdout).unwrap()
+    };
+    assert!(esc(&with_env(&[("CLICOLOR_FORCE", "1")])));
+    assert!(!esc(&with_env(&[
+        ("CLICOLOR_FORCE", "1"),
+        ("NO_COLOR", "1")
+    ])));
+}
+
+#[test]
 fn scan_needs_a_root_id() {
     let (_t, base) = tmp(&["r/.korgy"]);
     let r = gy(&base.join("r"), &base, &["scan"]);
