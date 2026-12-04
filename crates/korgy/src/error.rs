@@ -132,6 +132,16 @@ pub enum Error {
         name: String,
     },
 
+    /// An invalid `--regex` pattern.
+    #[error("invalid regular expression '{pattern}'")]
+    InvalidPattern {
+        /// The pattern given.
+        pattern: String,
+        /// Why it is invalid.
+        #[source]
+        source: regex::Error,
+    },
+
     /// No folder has the alias.
     #[error("no folder has alias '@{name}'")]
     AliasNotFound {
@@ -213,7 +223,8 @@ impl Error {
             | Self::InKorgyDir { .. }
             | Self::NotADirectory { .. }
             | Self::AddAndRemove { .. }
-            | Self::EmptySlug { .. } => ErrorKind::Usage,
+            | Self::EmptySlug { .. }
+            | Self::InvalidPattern { .. } => ErrorKind::Usage,
             // The folder's state must be resolved before it can change.
             Self::MultipleMarkers { .. } | Self::InvalidMarker { .. } | Self::IdInUse { .. } => {
                 ErrorKind::Conflict
