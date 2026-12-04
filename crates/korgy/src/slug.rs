@@ -10,6 +10,17 @@ use unicode_normalization::char::is_combining_mark;
 /// Full case folding with the compiled-in Unicode data.
 const CASE_MAPPER: CaseMapperBorrowed<'static> = CaseMapperBorrowed::new();
 
+/// Full case folding alone (step 2), for comparisons without slugs.
+pub fn fold(s: &str) -> String {
+    CASE_MAPPER.fold_string(s).into_owned()
+}
+
+/// Unicode NFC normalization, so macOS (NFD) and Linux (NFC) names
+/// compare equal without slugging.
+pub fn nfc(s: &str) -> String {
+    s.nfc().collect()
+}
+
 /// Computes the slug of `s`:
 ///
 /// 1. NFKD decomposition, then removal of combining marks (`é` → `e`); this

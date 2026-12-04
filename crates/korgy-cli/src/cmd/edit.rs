@@ -135,7 +135,7 @@ fn parse_names(what: What, args: &[String]) -> Result<(Vec<Attr>, Vec<Attr>), Cl
 /// Resolves a folder reference (DESIGN §8): `@alias` through the cache;
 /// otherwise a path relative to the current directory if it exists there,
 /// else relative to the root.
-fn resolve(
+pub(crate) fn resolve(
     ctx: &Context,
     root: &Root,
     reference: &Path,

@@ -1,6 +1,6 @@
 //! `gy`: command line for Korgy.
 
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -21,7 +21,9 @@ fn main() -> ExitCode {
             }
             drop(stderr);
             let mut stdout = io::stdout().lock();
-            match render::output(&mut stdout, &response.output).and_then(|()| stdout.flush()) {
+            let opts = render::Options::for_stdout(stdout.is_terminal());
+            match render::output(&mut stdout, &response.output, &opts).and_then(|()| stdout.flush())
+            {
                 // A closed pipe (`gy … | head`) is not an error.
                 Err(e) if e.kind() != io::ErrorKind::BrokenPipe => {
                     let _ = writeln!(io::stderr(), "gy: error: cannot write output: {e}");
