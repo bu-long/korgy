@@ -372,6 +372,44 @@ fn get_folder() {
 }
 
 #[test]
+fn get_tags_and_aliases() {
+    let (_t, base) = tmp(&["r/a", "r/b"]);
+    let root = base.join("r");
+    let ok = |args: &[&str]| assert_eq!(gy(&root, &base, args).code, 0, "gy {args:?}");
+    ok(&["init"]);
+    ok(&["tag", "fo", "a", "client", "active"]);
+    ok(&["tag", "fo", "b", "Client"]);
+    ok(&["alias", "fo", "a", "acme"]);
+    ok(&["alias", "fo", "b", "ACME", "--force"]);
+
+    let r = gy(&root, &base, &["get", "tags"]);
+    assert_eq!(
+        (r.code, r.stdout.as_str()),
+        (0, "TAG      FOLDERS\nactive   1\nClient   2\n"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(
+        gy(&root, &base, &["get", "tag", "-o", "name"]).stdout,
+        "active\nClient\n"
+    );
+
+    let r = gy(&root, &base, &["get", "aliases"]);
+    assert_eq!(
+        r.stdout,
+        "ALIAS   PATH   STATUS\nacme    a      duplicate\nACME    b      duplicate\n"
+    );
+    let r = gy(&root, &base, &["get", "alias", "-o", "json"]);
+    assert!(
+        r.stdout.starts_with(
+            r#"{"apiVersion":"korgy/v1alpha1","kind":"AliasList","items":[{"name":"acme","#
+        ),
+        "{}",
+        r.stdout
+    );
+}
+
+#[test]
 fn scan_needs_a_root_id() {
     let (_t, base) = tmp(&["r/.korgy"]);
     let r = gy(&base.join("r"), &base, &["scan"]);

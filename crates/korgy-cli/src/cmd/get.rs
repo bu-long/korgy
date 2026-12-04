@@ -1,15 +1,17 @@
-//! `gy get folder [QUERY]` (SPEC §5.1).
+//! `gy get folder [QUERY]` (SPEC §5.1), `gy get tags` and
+//! `gy get aliases` (SPEC §5.5).
 
 use std::fs;
 
 use korgy::id;
-use korgy::index::{Hit, Search};
+use korgy::index::{AliasEntry, Hit, Index, Search, TagCount};
 use korgy::name::Name;
 use korgy::query::{Comparison, Fields, Matcher, Position};
+use korgy::root::Root;
 use korgy::slug::slug;
 
 use super::{Context, Warning, edit, relative};
-use crate::cli::{GetArgs, MatchField, OutputFormat, SortBy};
+use crate::cli::{GetArgs, ListArgs, MatchField, OutputFormat, SortBy};
 use crate::error::CliError;
 
 /// The folders found, and how to show them.
@@ -66,13 +68,7 @@ pub fn run(ctx: &Context, args: &GetArgs) -> Result<(FolderList, Vec<Warning>), 
         max_depth: args.max_depth,
     };
 
-    let mut index = ctx.index(&root)?;
-    if index.last_scan()?.is_none() {
-        // No cache yet: scan before answering (SPEC §6).
-        index.scan(&root, true)?;
-    } else {
-        warnings.extend(ctx.stale_warning(&index)?);
-    }
+    let index = cached_index(ctx, &root, &mut warnings)?;
     let mut hits = index.search(&search)?;
 
     match args.sort_by {
@@ -86,7 +82,7 @@ pub fn run(ctx: &Context, args: &GetArgs) -> Result<(FolderList, Vec<Warning>), 
     let rows = hits
         .into_iter()
         .map(|hit| {
-            let items = (args.output == OutputFormat::Wide)
+            let items = (args.list.output == OutputFormat::Wide)
                 .then(|| count_items(&root.path().join(&hit.path)));
             Row { hit, items }
         })
@@ -94,11 +90,71 @@ pub fn run(ctx: &Context, args: &GetArgs) -> Result<(FolderList, Vec<Warning>), 
     Ok((
         FolderList {
             rows,
+            format: args.list.output,
+            no_headers: args.list.no_headers,
+        },
+        warnings,
+    ))
+}
+
+/// Every tag with its folder count (SPEC §5.5).
+#[derive(Debug)]
+pub struct TagList {
+    pub rows: Vec<TagCount>,
+    pub format: OutputFormat,
+    pub no_headers: bool,
+}
+
+/// Every alias with its folder (SPEC §5.5).
+#[derive(Debug)]
+pub struct AliasList {
+    pub rows: Vec<AliasEntry>,
+    pub format: OutputFormat,
+    pub no_headers: bool,
+}
+
+pub fn tags(ctx: &Context, args: &ListArgs) -> Result<(TagList, Vec<Warning>), CliError> {
+    let root = ctx.root()?;
+    let mut warnings = Vec::new();
+    let rows = cached_index(ctx, &root, &mut warnings)?.tags()?;
+    Ok((
+        TagList {
+            rows,
             format: args.output,
             no_headers: args.no_headers,
         },
         warnings,
     ))
+}
+
+pub fn aliases(ctx: &Context, args: &ListArgs) -> Result<(AliasList, Vec<Warning>), CliError> {
+    let root = ctx.root()?;
+    let mut warnings = Vec::new();
+    let rows = cached_index(ctx, &root, &mut warnings)?.aliases()?;
+    Ok((
+        AliasList {
+            rows,
+            format: args.output,
+            no_headers: args.no_headers,
+        },
+        warnings,
+    ))
+}
+
+/// The cache, ready to answer: scanned first if never filled (SPEC §6),
+/// otherwise with a warning if stale.
+fn cached_index(
+    ctx: &Context,
+    root: &Root,
+    warnings: &mut Vec<Warning>,
+) -> Result<Index, CliError> {
+    let mut index = ctx.index(root)?;
+    if index.last_scan()?.is_none() {
+        index.scan(root, true)?;
+    } else {
+        warnings.extend(ctx.stale_warning(&index)?);
+    }
+    Ok(index)
 }
 
 fn matcher(args: &GetArgs, query: &str) -> korgy::Result<Matcher> {

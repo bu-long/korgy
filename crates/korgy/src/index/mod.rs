@@ -424,6 +424,96 @@ impl Index {
     }
 }
 
+/// A tag and how many folders carry it (SPEC §5.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagCount {
+    /// The tag's spelling (the first one, by byte order, if several).
+    pub name: String,
+    pub slug: String,
+    /// Folders carrying it; metadata without a folder is not counted.
+    pub folders: usize,
+}
+
+/// An alias and the folder that has it (SPEC §5.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AliasEntry {
+    pub name: String,
+    pub slug: String,
+    pub id: Id,
+    /// Root-relative; `None` if no folder has the identifier (orphaned).
+    pub path: Option<PathBuf>,
+    /// Whether the alias (by slug) points to more than one folder.
+    pub duplicate: bool,
+}
+
+impl Index {
+    /// Every tag carried by a folder, sorted by slug.
+    pub fn tags(&self) -> Result<Vec<TagCount>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT min(a.value), a.slug, count(DISTINCT f.rowid)
+             FROM attr a JOIN folder f ON f.id = a.id
+             WHERE a.kind = 'tag'
+             GROUP BY a.slug ORDER BY a.slug",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(TagCount {
+                name: row.get(0)?,
+                slug: row.get(1)?,
+                folders: row.get::<_, i64>(2)?.try_into().unwrap_or(0),
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Every alias with its folder, sorted by slug then path; aliases
+    /// pointing to several folders are flagged (SPEC §5.5).
+    pub fn aliases(&self) -> Result<Vec<AliasEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT a.value, a.slug, a.id, f.path
+             FROM attr a LEFT JOIN folder f ON f.id = a.id
+             WHERE a.kind = 'alias'
+             ORDER BY a.slug, f.path",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<Vec<u8>>>(3)?,
+            ))
+        })?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let (name, slug, id, path) = row?;
+            if let Ok(id) = Id::parse(&id) {
+                entries.push(AliasEntry {
+                    name,
+                    slug,
+                    id,
+                    path: path.map(bytes_to_path),
+                    duplicate: false,
+                });
+            }
+        }
+        // An empty slug never matches, so it is never a duplicate.
+        let mut folders: BTreeMap<&str, usize> = BTreeMap::new();
+        for e in &entries {
+            if !e.slug.is_empty() && e.path.is_some() {
+                *folders.entry(&e.slug).or_default() += 1;
+            }
+        }
+        let duplicated: BTreeSet<String> = folders
+            .into_iter()
+            .filter(|(_, n)| *n > 1)
+            .map(|(s, _)| s.to_owned())
+            .collect();
+        for e in &mut entries {
+            e.duplicate = duplicated.contains(&e.slug);
+        }
+        Ok(entries)
+    }
+}
+
 fn first_match(
     m: &Matcher,
     values: &[(String, String)],

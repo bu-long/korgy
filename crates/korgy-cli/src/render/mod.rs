@@ -16,6 +16,8 @@ use crate::cmd::{Output, Warning};
 use crate::error::CliError;
 
 mod folders;
+mod lists;
+mod table;
 
 /// What rendering needs to know about stdout.
 #[derive(Debug, Clone, Copy, Default)]
@@ -51,6 +53,8 @@ pub fn output(out: &mut impl Write, result: &Output, opts: &Options) -> io::Resu
         Output::Init(i) => writeln!(out, "Initialized Korgy root in {}", i.path.display()),
         Output::Edit(e) => edited(out, e),
         Output::Folders(list) => folders::render(out, list, opts),
+        Output::Tags(list) => lists::tags(out, list, opts),
+        Output::Aliases(list) => lists::aliases(out, list, opts),
         Output::Scan(r) => scanned(out, r),
         Output::Version(v) => writeln!(out, "gy {v}"),
     }
