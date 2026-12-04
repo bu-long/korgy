@@ -10,8 +10,10 @@ use std::path::Path;
 use korgy::index::Report;
 use korgy::store::AttrKind;
 
-use crate::cmd::Output;
+use std::time::Duration;
+
 use crate::cmd::edit::{Edited, What};
+use crate::cmd::{Output, Warning};
 use crate::error::CliError;
 
 /// Writes a command's result to `out`.
@@ -128,6 +130,34 @@ fn display_rel(path: &Path) -> String {
     }
 }
 
+/// Writes a warning to `err`.
+pub fn warning(err: &mut impl Write, w: &Warning) -> io::Result<()> {
+    match w {
+        Warning::StaleCache { age } => writeln!(
+            err,
+            "gy: warning: the cache was last updated {} ago; results may be out of date (run `gy scan`)",
+            human_age(*age)
+        ),
+        Warning::CacheNotUpdated { reason } => writeln!(
+            err,
+            "gy: warning: the change was made but the cache was not updated ({reason}); the next `gy scan` will report it"
+        ),
+    }
+}
+
+/// A duration in the largest whole unit: `3 days`, `1 hour`, `5 minutes`.
+fn human_age(age: Duration) -> String {
+    let secs = age.as_secs();
+    let (n, unit) = match secs {
+        0..60 => (secs, "second"),
+        60..3600 => (secs / 60, "minute"),
+        3600..86_400 => (secs / 3600, "hour"),
+        _ => (secs / 86_400, "day"),
+    };
+    let plural = if n == 1 { "" } else { "s" };
+    format!("{n} {unit}{plural}")
+}
+
 /// Writes an error and its causes to `err`: a one-line summary, then the
 /// cause chain (SPEC §7).
 pub fn error(err: &mut impl Write, e: &CliError) -> io::Result<()> {
@@ -234,6 +264,25 @@ mod tests {
              deleted          c\n\
              orphaned         .korgy/byid/k3f9x2m7q8ab (no folder has this identifier)\n"
         );
+    }
+
+    #[test]
+    fn warnings() {
+        let mut buf = Vec::new();
+        warning(
+            &mut buf,
+            &Warning::StaleCache {
+                age: Duration::from_secs(3 * 86_400 + 5),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(buf).unwrap(),
+            "gy: warning: the cache was last updated 3 days ago; results may be out of date (run `gy scan`)\n"
+        );
+        assert_eq!(human_age(Duration::from_secs(1)), "1 second");
+        assert_eq!(human_age(Duration::from_secs(120)), "2 minutes");
+        assert_eq!(human_age(Duration::from_secs(3600)), "1 hour");
     }
 
     #[test]

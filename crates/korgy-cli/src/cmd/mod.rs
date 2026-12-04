@@ -1,9 +1,11 @@
 //! Commands: one module per command. They return data and never print.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use korgy::index::{Index, Report};
 use korgy::root::Root;
+use korgy::store::{Attr, Plan};
 
 use crate::cli::Command;
 use crate::error::CliError;
@@ -22,6 +24,30 @@ pub struct Context {
     pub root: Option<PathBuf>,
     /// The user's cache directory (DESIGN §6), if known.
     pub cache_home: Option<PathBuf>,
+    /// Age after which answers from the cache come with a warning
+    /// (SPEC §6).
+    pub stale_after: Duration,
+}
+
+/// Default for [`Context::stale_after`], until the user configuration
+/// exists.
+pub const STALE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Something the user should know, printed on stderr; the command still
+/// succeeds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Warning {
+    /// The cache answered, but its last scan is old.
+    StaleCache { age: Duration },
+    /// The filesystem changed but the cache could not be updated.
+    CacheNotUpdated { reason: String },
+}
+
+/// A command's result and its warnings.
+#[derive(Debug)]
+pub struct Response {
+    pub output: Output,
+    pub warnings: Vec<Warning>,
 }
 
 impl Context {
@@ -32,6 +58,7 @@ impl Context {
             home: home.clone(),
             root,
             cache_home: cache_home(home.as_deref()),
+            stale_after: STALE_AFTER,
         })
     }
 
@@ -40,6 +67,41 @@ impl Context {
         let cache_home = self.cache_home.as_deref().ok_or(CliError::NoCacheDir)?;
         let path = Index::path_for(cache_home, &root.read_id()?);
         Ok(Index::open(&path)?)
+    }
+
+    /// A warning if the cache's last scan is older than `stale_after`.
+    pub fn stale_warning(&self, index: &Index) -> Result<Option<Warning>, CliError> {
+        let Some(last) = index.last_scan()? else {
+            return Ok(None);
+        };
+        let age = SystemTime::now()
+            .duration_since(last)
+            .unwrap_or(Duration::ZERO);
+        Ok((age > self.stale_after).then_some(Warning::StaleCache { age }))
+    }
+
+    /// Records a change made through `gy` in the cache. Returns a warning
+    /// if that fails; nothing if there is no cache to update (no cache
+    /// directory, or a root without identifier).
+    pub fn record_change(
+        &self,
+        root: &Root,
+        plan: &Plan,
+        add: &[Attr],
+        remove: &[Attr],
+    ) -> Option<Warning> {
+        if self.cache_home.is_none() || plan.is_empty() {
+            return None;
+        }
+        let result = self
+            .index(root)
+            .and_then(|mut index| Ok(index.record_change(root, plan, add, remove)?));
+        match result {
+            Ok(()) | Err(CliError::Korgy(korgy::Error::NoRootId { .. })) => None,
+            Err(e) => Some(Warning::CacheNotUpdated {
+                reason: e.to_string(),
+            }),
+        }
     }
 
     /// The root: `--root` if given, otherwise found from the current
@@ -73,15 +135,23 @@ fn cache_home(home: Option<&Path>) -> Option<PathBuf> {
         .or_else(|| home.map(|h| h.join(".cache")))
 }
 
-pub fn run(command: Command, ctx: &Context) -> Result<Output, CliError> {
+pub fn run(command: Command, ctx: &Context) -> Result<Response, CliError> {
+    let edit = |what, args, force| {
+        edit::run(ctx, what, args, force).map(|(edited, warnings)| Response {
+            output: Output::Edit(edited),
+            warnings,
+        })
+    };
+    let plain = |output| Response {
+        output,
+        warnings: Vec::new(),
+    };
     match command {
-        Command::Init { path } => init::run(ctx, path.as_deref()).map(Output::Init),
-        Command::Tag(args) => edit::run(ctx, edit::What::Tag, &args, false).map(Output::Edit),
-        Command::Alias { edit: args, force } => {
-            edit::run(ctx, edit::What::Alias, &args, force).map(Output::Edit)
-        }
-        Command::Scan { full } => scan::run(ctx, full).map(Output::Scan),
-        Command::Version => Ok(Output::Version(env!("CARGO_PKG_VERSION"))),
+        Command::Init { path } => init::run(ctx, path.as_deref()).map(|i| plain(Output::Init(i))),
+        Command::Tag(args) => edit(edit::What::Tag, &args, false),
+        Command::Alias { edit: args, force } => edit(edit::What::Alias, &args, force),
+        Command::Scan { full } => scan::run(ctx, full).map(|r| plain(Output::Scan(r))),
+        Command::Version => Ok(plain(Output::Version(env!("CARGO_PKG_VERSION")))),
     }
 }
 

@@ -14,9 +14,14 @@ fn main() -> ExitCode {
     let cli = cli::Cli::parse();
     let result = cmd::Context::from_env(cli.root).and_then(|ctx| cmd::run(cli.command, &ctx));
     match result {
-        Ok(output) => {
+        Ok(response) => {
+            let mut stderr = io::stderr().lock();
+            for w in &response.warnings {
+                let _ = render::warning(&mut stderr, w);
+            }
+            drop(stderr);
             let mut stdout = io::stdout().lock();
-            match render::output(&mut stdout, &output).and_then(|()| stdout.flush()) {
+            match render::output(&mut stdout, &response.output).and_then(|()| stdout.flush()) {
                 // A closed pipe (`gy … | head`) is not an error.
                 Err(e) if e.kind() != io::ErrorKind::BrokenPipe => {
                     let _ = writeln!(io::stderr(), "gy: error: cannot write output: {e}");

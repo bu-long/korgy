@@ -7,7 +7,7 @@ use korgy::name::Name;
 use korgy::root::Root;
 use korgy::store::{self, Attr, AttrKind};
 
-use super::{Context, relative};
+use super::{Context, Warning, relative};
 use crate::cli::EditArgs;
 use crate::error::CliError;
 
@@ -52,10 +52,16 @@ impl Edited {
     }
 }
 
-pub fn run(ctx: &Context, what: What, args: &EditArgs, force: bool) -> Result<Edited, CliError> {
+pub fn run(
+    ctx: &Context,
+    what: What,
+    args: &EditArgs,
+    force: bool,
+) -> Result<(Edited, Vec<Warning>), CliError> {
     let (add, remove) = parse_names(what, &args.names)?;
     let root = ctx.root()?;
-    let folder = resolve(ctx, &root, &args.reference)?;
+    let mut warnings = Vec::new();
+    let folder = resolve(ctx, &root, &args.reference, &mut warnings)?;
     let plan = store::plan(&root, &folder, &add, &remove)?;
 
     if what == What::Alias && !force {
@@ -80,10 +86,15 @@ pub fn run(ctx: &Context, what: What, args: &EditArgs, force: bool) -> Result<Ed
 
     if !args.dry_run {
         store::apply(&root, &plan)?;
+        // The filesystem is changed; a cache failure only means the next
+        // `gy scan` will report this change too.
+        if let Some(warning) = ctx.record_change(&root, &plan, &add, &remove) {
+            warnings.push(warning);
+        }
     }
 
     let rel = |p: &PathBuf| relative(&root, p).to_path_buf();
-    Ok(Edited {
+    let edited = Edited {
         what,
         folder: rel(&plan.folder),
         id: plan.id.clone(),
@@ -95,7 +106,8 @@ pub fn run(ctx: &Context, what: What, args: &EditArgs, force: bool) -> Result<Ed
             .map(rel)
             .collect(),
         removed: plan.remove.iter().map(rel).collect(),
-    })
+    };
+    Ok((edited, warnings))
 }
 
 /// Splits command-line names into additions and removals: a trailing `-`
@@ -120,11 +132,24 @@ fn parse_names(what: What, args: &[String]) -> Result<(Vec<Attr>, Vec<Attr>), Cl
     Ok((add, remove))
 }
 
-/// Resolves a folder reference (DESIGN §8): a path relative to the current
-/// directory if it exists there, otherwise relative to the root.
-fn resolve(ctx: &Context, root: &Root, reference: &Path) -> Result<PathBuf, CliError> {
+/// Resolves a folder reference (DESIGN §8): `@alias` through the cache;
+/// otherwise a path relative to the current directory if it exists there,
+/// else relative to the root.
+fn resolve(
+    ctx: &Context,
+    root: &Root,
+    reference: &Path,
+    warnings: &mut Vec<Warning>,
+) -> Result<PathBuf, CliError> {
     if let Some(alias) = reference.to_str().and_then(|s| s.strip_prefix('@')) {
-        return Err(CliError::AliasRefUnsupported(alias.to_owned()));
+        let name = Name::new(alias).map_err(|reason| CliError::InvalidName {
+            what: "alias",
+            arg: alias.to_owned(),
+            reason,
+        })?;
+        let mut index = ctx.index(root)?;
+        warnings.extend(ctx.stale_warning(&index)?);
+        return Ok(korgy::index::resolve_alias(&mut index, root, &name)?);
     }
     let from_cwd = ctx.cwd.join(reference);
     if reference.is_absolute() || from_cwd.exists() {
@@ -144,13 +169,16 @@ mod tests {
 
     struct Fixture {
         _tmp: TempDir,
+        _cache: TempDir,
         ctx: Context,
     }
 
     impl Fixture {
-        /// A root with folders, the current directory at the root.
+        /// A root with folders, the current directory at the root, and a
+        /// cache directory outside it.
         fn new(dirs: &[&str]) -> Self {
             let tmp = TempDir::new().unwrap();
+            let cache = TempDir::new().unwrap();
             let base = fs::canonicalize(tmp.path()).unwrap();
             Root::init(&base).unwrap();
             for d in dirs {
@@ -158,11 +186,16 @@ mod tests {
             }
             let ctx = Context {
                 cwd: base.clone(),
-                home: Some(base.clone()),
+                home: Some(base),
                 root: None,
-                cache_home: Some(base.join("cache")),
+                cache_home: Some(cache.path().to_path_buf()),
+                stale_after: crate::cmd::STALE_AFTER,
             };
-            Self { _tmp: tmp, ctx }
+            Self {
+                _tmp: tmp,
+                _cache: cache,
+                ctx,
+            }
         }
 
         fn run(
@@ -178,7 +211,7 @@ mod tests {
                 names: names.iter().map(|s| s.to_string()).collect(),
                 dry_run: false,
             };
-            run(&self.ctx, what, &args, force)
+            run(&self.ctx, what, &args, force).map(|(edited, _)| edited)
         }
     }
 
@@ -266,11 +299,48 @@ mod tests {
     }
 
     #[test]
-    fn alias_references_are_not_supported_yet() {
-        let fx = Fixture::new(&[]);
+    fn alias_references() {
+        let fx = Fixture::new(&["Clients/ACME"]);
+        fx.run(What::Alias, "Clients/ACME", &["acme"], false)
+            .unwrap();
+        // The cache is filled on first use, then kept up to date.
+        let out = fx.run(What::Tag, "@ACME", &["client"], false).unwrap();
+        assert_eq!(out.folder, PathBuf::from("Clients/ACME"));
+        fx.run(What::Alias, "@acme", &["acme-", "acme2"], false)
+            .unwrap();
+        let out = fx.run(What::Tag, "@acme2", &["x"], false).unwrap();
+        assert_eq!(out.folder, PathBuf::from("Clients/ACME"));
+
         let err = fx.run(What::Tag, "@acme", &["x"], false).unwrap_err();
-        assert!(matches!(&err, CliError::AliasRefUnsupported(a) if a == "acme"));
+        assert_eq!(err.kind(), ErrorKind::NotFound);
+        let err = fx.run(What::Tag, "@a/b", &["x"], false).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::Usage);
+    }
+
+    #[test]
+    fn stale_cache_warns() {
+        let fx = Fixture::new(&["a"]);
+        fx.run(What::Alias, "a", &["al"], false).unwrap();
+        let args = |r: &str| EditArgs {
+            resource: FolderResource::Folder,
+            reference: PathBuf::from(r),
+            names: vec!["x".into()],
+            dry_run: true,
+        };
+        let (_, warnings) = run(&fx.ctx, What::Tag, &args("@al"), false).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        // Any age counts as stale with a zero threshold.
+        let mut fx = fx;
+        fx.ctx.stale_after = std::time::Duration::ZERO;
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let (_, warnings) = run(&fx.ctx, What::Tag, &args("@al"), false).unwrap();
+        assert!(
+            matches!(warnings.as_slice(), [Warning::StaleCache { .. }]),
+            "{warnings:?}"
+        );
+        // Paths do not use the cache, so they do not warn.
+        let (_, warnings) = run(&fx.ctx, What::Tag, &args("a"), false).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     #[test]
@@ -282,7 +352,7 @@ mod tests {
             names: vec!["x".into()],
             dry_run: true,
         };
-        let out = run(&fx.ctx, What::Tag, &args, false).unwrap();
+        let (out, _) = run(&fx.ctx, What::Tag, &args, false).unwrap();
         assert!(out.dry_run);
         assert_eq!(out.created.len(), 2);
         assert_eq!(store::folder_id(&fx.ctx.cwd.join("a")).unwrap(), None);
