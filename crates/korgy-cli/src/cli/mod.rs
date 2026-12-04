@@ -82,7 +82,7 @@ pub enum MatchField {
 
 /// Arguments of `gy get folder` (SPEC §5.1).
 #[derive(Debug, Args)]
-#[command(group(ArgGroup::new("position").args(["exact", "prefix", "suffix", "glob"])))]
+#[command(group(ArgGroup::new("position").args(["exact", "prefix", "suffix", "glob", "regex"])))]
 pub struct GetArgs {
     /// Resource type: folder (also folders, fo).
     pub resource: FolderResource,
@@ -102,6 +102,10 @@ pub struct GetArgs {
     /// QUERY is a glob (`*`, `?`, `[a-z]`) over the whole name.
     #[arg(long, requires = "query", conflicts_with = "no_slug")]
     pub glob: bool,
+    /// QUERY is a regular expression, matched anywhere in the name (anchor
+    /// with ^ and $).
+    #[arg(long, requires = "query", conflicts_with = "no_slug")]
+    pub regex: bool,
     /// Compare names as written (after NFC normalization), ignoring case.
     #[arg(long)]
     pub no_slug: bool,

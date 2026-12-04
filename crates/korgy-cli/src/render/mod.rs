@@ -27,11 +27,18 @@ pub struct Options {
 }
 
 impl Options {
-    /// For stdout: the width comes from `COLUMNS`, and only on a terminal
-    /// (a pipe gets full rows).
+    /// For stdout: on a terminal, the width is `COLUMNS` if set (so users
+    /// can override it), else the terminal's own width; a pipe gets full
+    /// rows.
     pub fn for_stdout(tty: bool) -> Self {
         let width = tty
-            .then(|| std::env::var("COLUMNS").ok()?.parse().ok())
+            .then(|| {
+                let columns = std::env::var("COLUMNS").ok().and_then(|c| c.parse().ok());
+                columns.or_else(|| {
+                    terminal_size::terminal_size_of(io::stdout())
+                        .map(|(terminal_size::Width(w), _)| usize::from(w))
+                })
+            })
             .flatten()
             .filter(|w: &usize| *w > 0);
         Self { tty, width }

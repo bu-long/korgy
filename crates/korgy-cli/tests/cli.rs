@@ -326,6 +326,10 @@ fn get_folder() {
         names(&["get", "fo", "acme*", "--glob", "-o", "name"]),
         "Archive/ACME 2019\nClients/ACME\n"
     );
+    assert_eq!(
+        names(&["get", "fo", r"acme \d+$", "--regex", "-o", "name"]),
+        "Archive/ACME 2019\n"
+    );
     assert_eq!(names(&["get", "fo", "--under", "@acme", "-o", "name"]), "");
     assert_eq!(
         names(&["get", "fo", "--max-depth", "1", "-o", "name"]),
@@ -358,6 +362,13 @@ fn get_folder() {
     assert_eq!(r.code, 2, "{}", r.stderr);
     let r = gy(&root, &base, &["get", "fo", "--glob"]);
     assert_eq!(r.code, 2, "{}", r.stderr);
+    let r = gy(&root, &base, &["get", "fo", "(", "--regex"]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(
+        r.stderr.contains("invalid regular expression '('"),
+        "{}",
+        r.stderr
+    );
 }
 
 #[test]

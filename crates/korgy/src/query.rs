@@ -1,5 +1,8 @@
 //! Folder search: how a query matches a name, alias or tag (SPEC §5.1).
 
+use regex::{Regex, RegexBuilder};
+
+use crate::error::{Error, Result};
 use crate::slug::{fold, nfc, slug};
 
 /// Where the query must occur in the target.
@@ -65,6 +68,8 @@ enum Kind {
         pattern: Vec<char>,
         case_sensitive: bool,
     },
+    /// A regular expression, unanchored, over the NFC name.
+    Regex(Regex),
 }
 
 impl Matcher {
@@ -99,6 +104,23 @@ impl Matcher {
                 case_sensitive,
             },
         }
+    }
+
+    /// A regular expression (the `regex` crate's syntax), matched anywhere
+    /// in the raw name after NFC (anchor with `^` and `$`), case-insensitively
+    /// unless `case_sensitive`. Matching time is linear in the name length,
+    /// whatever the pattern.
+    pub fn regex(pattern: &str, case_sensitive: bool) -> Result<Self> {
+        let regex = RegexBuilder::new(&nfc(pattern))
+            .case_insensitive(!case_sensitive)
+            .build()
+            .map_err(|source| Error::InvalidPattern {
+                pattern: pattern.to_owned(),
+                source,
+            })?;
+        Ok(Self {
+            kind: Kind::Regex(regex),
+        })
     }
 
     /// Whether the target matches. `raw` is the name as written; `slugged`
@@ -141,6 +163,7 @@ impl Matcher {
                 };
                 glob_match(pattern, &target.chars().collect::<Vec<_>>())
             }
+            Kind::Regex(regex) => regex.is_match(&nfc(raw)),
         }
     }
 }
@@ -289,6 +312,33 @@ mod tests {
         let m = lit("ACME", Position::Substring, Comparison::NfcCaseSensitive);
         assert!(m.matches("ACME Corp", None));
         assert!(!m.matches("Acme Corp", None));
+    }
+
+    #[test]
+    fn regexes() {
+        let cases = [
+            ("acme", "Old ACME Corp", true),
+            ("^acme", "Old ACME Corp", false),
+            ("^acme", "ACME Corp", true),
+            (r"\d{4}$", "Rapport 2026", true),
+            (r"\d{4}$", "Rapport 2026 final", false),
+            ("équipe", "E\u{301}QUIPE rouge", true), // NFD name, case folded
+            ("^(a|b)+$", "abba", true),
+        ];
+        for (pattern, target, expected) in cases {
+            let m = Matcher::regex(pattern, false).unwrap();
+            assert_eq!(m.matches(target, None), expected, "{pattern} vs {target}");
+        }
+        let m = Matcher::regex("ACME", true).unwrap();
+        assert!(m.matches("ACME", None));
+        assert!(!m.matches("acme", None));
+    }
+
+    #[test]
+    fn invalid_regex_is_a_usage_error() {
+        let err = Matcher::regex("(unclosed", false).unwrap_err();
+        assert!(matches!(&err, Error::InvalidPattern { pattern, .. } if pattern == "(unclosed"));
+        assert_eq!(err.kind(), crate::ErrorKind::Usage);
     }
 
     #[test]

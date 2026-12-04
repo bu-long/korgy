@@ -32,7 +32,11 @@ pub fn run(ctx: &Context, args: &GetArgs) -> Result<(FolderList, Vec<Warning>), 
     let root = ctx.root()?;
     let mut warnings = Vec::new();
     let search = Search {
-        matcher: args.query.as_deref().map(|q| matcher(args, q)),
+        matcher: args
+            .query
+            .as_deref()
+            .map(|q| matcher(args, q))
+            .transpose()?,
         fields: fields(&args.match_on),
         tags: args
             .tags
@@ -97,9 +101,12 @@ pub fn run(ctx: &Context, args: &GetArgs) -> Result<(FolderList, Vec<Warning>), 
     ))
 }
 
-fn matcher(args: &GetArgs, query: &str) -> Matcher {
+fn matcher(args: &GetArgs, query: &str) -> korgy::Result<Matcher> {
     if args.glob {
-        return Matcher::glob(query, args.case_sensitive);
+        return Ok(Matcher::glob(query, args.case_sensitive));
+    }
+    if args.regex {
+        return Matcher::regex(query, args.case_sensitive);
     }
     let position = if args.exact {
         Position::Exact
@@ -117,7 +124,7 @@ fn matcher(args: &GetArgs, query: &str) -> Matcher {
     } else {
         Comparison::Slug
     };
-    Matcher::literal(query, position, comparison)
+    Ok(Matcher::literal(query, position, comparison))
 }
 
 fn fields(match_on: &[MatchField]) -> Fields {

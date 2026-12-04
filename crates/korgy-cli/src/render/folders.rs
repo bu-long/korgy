@@ -4,6 +4,7 @@ use std::io::{self, Write};
 
 use korgy::index::{AttrField, Hit};
 use serde::Serialize;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::Options;
 use crate::cli::OutputFormat;
@@ -87,7 +88,7 @@ fn table(
     const GAP: usize = 3;
     const MIN: usize = 4;
     let ncols = headers.map_or_else(|| rows.first().map_or(0, Vec::len), |h| h.len());
-    let len = |s: &str| s.chars().count();
+    let len = |s: &str| s.width();
     let mut widths: Vec<usize> = (0..ncols)
         .map(|i| {
             let header = headers.map_or(0, |h| len(h[i]));
@@ -131,12 +132,23 @@ fn table(
     Ok(())
 }
 
-/// Shortens `s` to `width` characters, ending with `…` if cut.
+/// Shortens `s` to `width` terminal columns, ending with `…` if cut. Wide
+/// characters (CJK, emoji) count as two columns.
 fn truncate(s: &str, width: usize) -> String {
-    if s.chars().count() <= width {
+    if s.width() <= width {
         return s.to_owned();
     }
-    let mut t: String = s.chars().take(width.saturating_sub(1)).collect();
+    let budget = width.saturating_sub(1); // room for `…`
+    let mut t = String::new();
+    let mut used = 0;
+    for c in s.chars() {
+        let w = c.width().unwrap_or(0);
+        if used + w > budget {
+            break;
+        }
+        used += w;
+        t.push(c);
+    }
     t.push('…');
     t
 }
@@ -365,6 +377,33 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("path: Clients/Équipe Rouge"), "{out}");
+    }
+
+    #[test]
+    fn wide_characters_align() {
+        let l = FolderList {
+            rows: vec![
+                row("日本語", &[], &["x"], None),
+                row("abc", &[], &["y"], None),
+            ],
+            format: OutputFormat::Text,
+            no_headers: true,
+        };
+        // 日本語 takes 6 terminal columns: "abc" gets 3 more spaces, so
+        // every column starts at the same display position.
+        assert_eq!(
+            show(&l, Options::default()),
+            "日本語   日本語   -   x\n\
+             abc      abc      -   y\n"
+        );
+    }
+
+    #[test]
+    fn truncation_counts_display_width() {
+        assert_eq!(truncate("日本語ファイル", 7), "日本語…");
+        assert_eq!(truncate("日本語", 6), "日本語");
+        assert_eq!(truncate("abcdef", 4), "abc…");
+        assert_eq!(truncate("abc", 4), "abc");
     }
 
     #[test]
