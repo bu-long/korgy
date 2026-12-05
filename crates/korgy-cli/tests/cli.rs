@@ -522,6 +522,65 @@ fn colors() {
 }
 
 #[test]
+fn describe_folder() {
+    let (_t, base) = tmp(&["r/Clients/ACME/2026"]);
+    let root = base.join("r");
+    assert_eq!(gy(&root, &base, &["init"]).code, 0);
+    assert_eq!(
+        gy(&root, &base, &["alias", "fo", "Clients/ACME", "acme"]).code,
+        0
+    );
+    assert_eq!(
+        gy(&root, &base, &["tag", "fo", "Clients/ACME", "Client"]).code,
+        0
+    );
+    fs::write(root.join("Clients/ACME/notes.txt"), "").unwrap();
+
+    let r = gy(&root, &base, &["describe", "folder", "@acme"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let lines: Vec<&str> = r.stdout.lines().collect();
+    assert_eq!(lines[0], "Name:        ACME");
+    assert_eq!(lines[1], "Path:        Clients/ACME");
+    assert_eq!(
+        lines[2],
+        format!("Absolute:    {}", root.join("Clients/ACME").display())
+    );
+    assert!(
+        lines[3].starts_with("Identifier:  ") && lines[3].len() == 13 + 12,
+        "{}",
+        lines[3]
+    );
+    assert_eq!(
+        &lines[4..7],
+        [
+            "Aliases:     acme",
+            "Tags:        client",
+            "Contents:    1 folder, 1 file"
+        ]
+    );
+    assert!(lines[7].starts_with("Modified:    ") && lines[7].ends_with(" UTC"));
+    assert_eq!(lines.len(), 8);
+
+    let r = gy(
+        &root,
+        &base,
+        &["describe", "fo", "Clients/ACME", "-o", "json"],
+    );
+    assert!(
+        r.stdout.starts_with(
+            r#"{"apiVersion":"korgy/v1alpha1","kind":"Folder","name":"ACME","path":"Clients/ACME","#
+        ),
+        "{}",
+        r.stdout
+    );
+    assert_eq!(
+        gy(&root, &base, &["describe", "fo", "@acme", "-o", "name"]).stdout,
+        "Clients/ACME\n"
+    );
+    assert_eq!(gy(&root, &base, &["describe", "fo", "@nope"]).code, 3);
+}
+
+#[test]
 fn scan_needs_a_root_id() {
     let (_t, base) = tmp(&["r/.korgy"]);
     let r = gy(&base.join("r"), &base, &["scan"]);

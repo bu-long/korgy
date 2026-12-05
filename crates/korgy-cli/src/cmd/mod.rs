@@ -10,6 +10,7 @@ use korgy::store::{Attr, Plan};
 use crate::cli::{Command, GetResource};
 use crate::error::CliError;
 
+pub mod describe;
 pub mod edit;
 pub mod get;
 pub mod init;
@@ -126,6 +127,7 @@ impl Context {
 pub enum Output {
     Init(init::Initialized),
     Edit(edit::Edited),
+    Describe(describe::Described),
     Folders(get::FolderList),
     Tags(get::TagList),
     Aliases(get::AliasList),
@@ -161,6 +163,10 @@ pub fn run(command: Command, ctx: &Context) -> Result<Response, CliError> {
         Command::Init { path } => init::run(ctx, path.as_deref()).map(|i| plain(Output::Init(i))),
         Command::Tag(args) => edit(edit::What::Tag, &args, false),
         Command::Alias { edit: args, force } => edit(edit::What::Alias, &args, force),
+        Command::Describe(args) => describe::run(ctx, &args).map(|(d, warnings)| Response {
+            output: Output::Describe(d),
+            warnings,
+        }),
         Command::Get { resource } => {
             let (output, warnings) = match resource {
                 GetResource::Folder(args) => {
