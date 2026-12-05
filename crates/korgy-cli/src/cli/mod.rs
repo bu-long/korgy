@@ -38,6 +38,8 @@ pub enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// Show everything about one folder.
+    Describe(DescribeArgs),
     /// Search folders, or list tags or aliases.
     Get {
         #[command(subcommand)]
@@ -66,6 +68,19 @@ pub enum Command {
 pub enum FolderResource {
     #[value(name = "folder", alias = "folders", alias = "fo")]
     Folder,
+}
+
+/// Arguments of `gy describe folder` (SPEC §5.2).
+#[derive(Debug, Args)]
+pub struct DescribeArgs {
+    /// Resource type: folder (also folders, fo).
+    pub resource: FolderResource,
+    /// The folder: a path, or @alias.
+    #[arg(value_name = "REF")]
+    pub reference: PathBuf,
+    /// Output format (`wide` is the same as `text`).
+    #[arg(short = 'o', long, value_enum, default_value_t = OutputFormat::Text)]
+    pub output: OutputFormat,
 }
 
 /// Resources of `gy get` (SPEC §4, §5.1, §5.5).
