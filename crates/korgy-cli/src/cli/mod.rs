@@ -78,6 +78,9 @@ pub struct DescribeArgs {
     /// The folder: a path, or @alias.
     #[arg(value_name = "REF")]
     pub reference: PathBuf,
+    /// Count entries whose name starts with `.` too, as `ls -a`.
+    #[arg(short = 'a', long)]
+    pub all: bool,
     /// Output format (`wide` is the same as `text`).
     #[arg(short = 'o', long, value_enum, default_value_t = OutputFormat::Text)]
     pub output: OutputFormat,

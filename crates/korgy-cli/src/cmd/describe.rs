@@ -96,7 +96,7 @@ pub fn run(ctx: &Context, args: &DescribeArgs) -> Result<(Described, Vec<Warning
         Some(id) => conflicts(ctx, &root, id, &metadata)?,
         None => Vec::new(),
     };
-    let (folders, files) = count(&absolute, path.as_os_str().is_empty());
+    let (folders, files) = count(&absolute, path.as_os_str().is_empty(), args.all);
 
     Ok((
         Described {
@@ -168,10 +168,11 @@ fn conflicts(
         .collect())
 }
 
-/// Direct sub-folders and other entries of `dir`. Identity markers are not
-/// content, nor is the root's `.korgy/`. Symbolic links count as entries,
+/// Direct sub-folders and other entries of `dir`. As `ls` does, names
+/// starting with `.` are hidden unless `all`. Identity markers and the
+/// root's `.korgy/` are never content. Symbolic links count as entries,
 /// not folders, like `gy scan` (which never follows them).
-fn count(dir: &Path, is_root: bool) -> (usize, usize) {
+fn count(dir: &Path, is_root: bool, all: bool) -> (usize, usize) {
     let Ok(entries) = fs::read_dir(dir) else {
         return (0, 0);
     };
@@ -179,6 +180,9 @@ fn count(dir: &Path, is_root: bool) -> (usize, usize) {
     for entry in entries.filter_map(Result::ok) {
         let name = entry.file_name();
         if id::parse_marker(&name).is_some() || (is_root && name == KORGY_DIR) {
+            continue;
+        }
+        if !all && name.as_encoded_bytes().starts_with(b".") {
             continue;
         }
         if entry.file_type().is_ok_and(|t| t.is_dir()) {
@@ -239,9 +243,14 @@ mod tests {
         }
 
         fn describe(&self, reference: &str) -> Result<Described, CliError> {
+            self.describe_with(reference, false)
+        }
+
+        fn describe_with(&self, reference: &str, all: bool) -> Result<Described, CliError> {
             let args = DescribeArgs {
                 resource: FolderResource::Folder,
                 reference: PathBuf::from(reference),
+                all,
                 output: OutputFormat::Text,
             };
             run(&self.ctx, &args).map(|(d, _)| d)
@@ -277,6 +286,18 @@ mod tests {
         assert_eq!((d.folders, d.files), (2, 1));
         assert!(d.modified > 0);
         assert!(d.conflicts.is_empty() && d.problems.is_empty());
+    }
+
+    #[test]
+    fn hidden_entries_count_only_with_all() {
+        let fx = fixture(&["a/visible", "a/.git"]);
+        let dir = fx.root.path().join("a");
+        fs::write(dir.join(".DS_Store"), "").unwrap();
+        fs::write(dir.join("notes.txt"), "").unwrap();
+        let d = fx.describe("a").unwrap();
+        assert_eq!((d.folders, d.files), (1, 1));
+        let d = fx.describe_with("a", true).unwrap();
+        assert_eq!((d.folders, d.files), (2, 2));
     }
 
     #[test]
