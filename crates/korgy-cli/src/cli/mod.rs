@@ -38,6 +38,9 @@ pub enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// List directory contents, with aliases and tags (GNU ls options).
+    #[command(disable_help_flag = true)]
+    Ls(LsArgs),
     /// Show everything about one folder.
     Describe(DescribeArgs),
     /// Search folders, or list tags or aliases.
@@ -68,6 +71,93 @@ pub enum Command {
 pub enum FolderResource {
     #[value(name = "folder", alias = "folders", alias = "fo")]
     Folder,
+}
+
+/// `ls --time-style` (in UTC).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum TimeStyle {
+    /// `2026-12-04 10:15:03 +0000`
+    FullIso,
+    /// `2026-12-04 10:15` (the default)
+    LongIso,
+    /// `2026-12-04`
+    Iso,
+}
+
+/// Arguments of `gy ls` (SPEC §5.7). Short options keep their GNU meaning
+/// (`-h` is human-readable sizes, `-t` sorts by time); Korgy options are
+/// long-only; `-o` is the output format, as everywhere.
+#[derive(Debug, Args)]
+pub struct LsArgs {
+    /// Folders or files to list: paths, or @alias; default `.`.
+    #[arg(value_name = "REF")]
+    pub refs: Vec<PathBuf>,
+
+    /// Do not ignore entries starting with `.`.
+    #[arg(short = 'a', long = "all", overrides_with = "almost_all")]
+    pub all: bool,
+    /// Like -a, but without `.` and `..`.
+    #[arg(short = 'A', long = "almost-all", overrides_with = "all")]
+    pub almost_all: bool,
+    /// List directories themselves, not their contents.
+    #[arg(short = 'd', long = "directory")]
+    pub directory: bool,
+    /// Long listing format (implies --show-meta).
+    #[arg(short = 'l')]
+    pub long: bool,
+    /// With -l, print sizes like 1K 234M 2G (powers of 1024).
+    #[arg(short = 'h', long = "human-readable", overrides_with = "si")]
+    pub human: bool,
+    /// Like -h, with powers of 1000.
+    #[arg(long, overrides_with = "human")]
+    pub si: bool,
+    /// List subdirectories recursively.
+    #[arg(short = 'R', long)]
+    pub recursive: bool,
+    /// Reverse the sort order.
+    #[arg(short = 'r', long)]
+    pub reverse: bool,
+    /// Sort by modification time, newest first.
+    #[arg(short = 't', overrides_with_all = ["sort_size", "sort_extension", "sort_version"])]
+    pub sort_time: bool,
+    /// Sort by size, largest first.
+    #[arg(short = 'S', overrides_with_all = ["sort_time", "sort_extension", "sort_version"])]
+    pub sort_size: bool,
+    /// Sort by extension.
+    #[arg(short = 'X', overrides_with_all = ["sort_time", "sort_size", "sort_version"])]
+    pub sort_extension: bool,
+    /// Natural sort of numbers within names.
+    #[arg(short = 'v', overrides_with_all = ["sort_time", "sort_size", "sort_extension"])]
+    pub sort_version: bool,
+    /// One entry per line.
+    #[arg(short = '1')]
+    pub one_per_line: bool,
+    /// Append an indicator (one of */=@|) to entries.
+    #[arg(short = 'F', long = "classify")]
+    pub classify: bool,
+    /// Group directories before files.
+    #[arg(long)]
+    pub group_directories_first: bool,
+    /// Time format for -l.
+    #[arg(long, value_enum, default_value_t = TimeStyle::LongIso, value_name = "STYLE")]
+    pub time_style: TimeStyle,
+
+    /// Only folders carrying this tag themselves (repeatable).
+    #[arg(long = "tag", value_name = "TAG")]
+    pub tags: Vec<String>,
+    /// Show aliases and tags after names.
+    #[arg(long)]
+    pub show_meta: bool,
+    /// Show each folder's identifier.
+    #[arg(long)]
+    pub id: bool,
+
+    /// Output format (`wide` is the same as -l).
+    #[arg(short = 'o', long, value_enum, default_value_t = OutputFormat::Text)]
+    pub output: OutputFormat,
+    /// Print help.
+    #[arg(long, action = clap::ArgAction::Help)]
+    pub help: Option<bool>,
 }
 
 /// Arguments of `gy describe folder` (SPEC §5.2).

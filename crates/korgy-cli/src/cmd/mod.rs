@@ -14,6 +14,7 @@ pub mod describe;
 pub mod edit;
 pub mod get;
 pub mod init;
+pub mod ls;
 pub mod scan;
 
 /// Where a command runs: everything it would otherwise read from the
@@ -128,6 +129,7 @@ pub enum Output {
     Init(init::Initialized),
     Edit(edit::Edited),
     Describe(describe::Described),
+    Ls(ls::Listing),
     Folders(get::FolderList),
     Tags(get::TagList),
     Aliases(get::AliasList),
@@ -163,6 +165,10 @@ pub fn run(command: Command, ctx: &Context) -> Result<Response, CliError> {
         Command::Init { path } => init::run(ctx, path.as_deref()).map(|i| plain(Output::Init(i))),
         Command::Tag(args) => edit(edit::What::Tag, &args, false),
         Command::Alias { edit: args, force } => edit(edit::What::Alias, &args, force),
+        Command::Ls(args) => ls::run(ctx, &args).map(|(l, warnings)| Response {
+            output: Output::Ls(l),
+            warnings,
+        }),
         Command::Describe(args) => describe::run(ctx, &args).map(|(d, warnings)| Response {
             output: Output::Describe(d),
             warnings,

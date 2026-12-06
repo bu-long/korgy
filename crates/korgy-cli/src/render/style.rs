@@ -13,6 +13,8 @@ pub enum Style {
     Header,
     /// Folder names.
     Folder,
+    /// Symbolic links (`gy ls`).
+    Link,
     Alias,
     Tag,
     /// The field that matched the query.
@@ -28,6 +30,7 @@ impl Style {
         match self {
             Self::Header => "1",
             Self::Folder => "1;34",
+            Self::Link => "35",
             Self::Alias => "36",
             Self::Tag => "32",
             Self::Match => "1;4;33",
