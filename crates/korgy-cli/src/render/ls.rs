@@ -180,8 +180,8 @@ fn long(out: &mut impl Write, g: &Group, view: &View, color: bool) -> io::Result
         .map(|e| {
             [
                 e.nlink.to_string(),
-                e.uid.to_string(),
-                e.gid.to_string(),
+                e.owner.clone().unwrap_or_else(|| e.uid.to_string()),
+                e.group.clone().unwrap_or_else(|| e.gid.to_string()),
                 size(e.size, view.human),
                 time(e.mtime, view.time_style),
             ]
@@ -310,6 +310,9 @@ struct Item<'a> {
     size: u64,
     modified: String,
     mode: String,
+    /// User name, or the numeric id if the system has none.
+    owner: String,
+    group: String,
     target: Option<String>,
     id: Option<&'a str>,
     aliases: &'a [String],
@@ -336,6 +339,8 @@ fn structured(out: &mut impl Write, l: &Listing, opts: &Options) -> io::Result<(
                 size: e.size,
                 modified: utc_rfc3339(e.mtime),
                 mode: format!("{:04o}", e.mode),
+                owner: e.owner.clone().unwrap_or_else(|| e.uid.to_string()),
+                group: e.group.clone().unwrap_or_else(|| e.gid.to_string()),
                 target: e.target.as_ref().map(|t| t.to_string_lossy().into_owned()),
                 id: e.id.as_ref().map(|id| id.as_str()),
                 aliases: &e.aliases,
@@ -378,6 +383,8 @@ mod tests {
             uid: 501,
             gid: 20,
             blocks: 8,
+            owner: None,
+            group: None,
             target: None,
             id: None,
             aliases: vec![],
@@ -435,6 +442,24 @@ mod tests {
              drwxr-xr-x 3 501 20   96 2025-12-04 01:02 ACME  @acme #client\n\
              -rw-r--r-- 1 501 20 1536 2025-12-04 01:02 notes.txt\n\
              lrwxr-xr-x 1 501 20    4 2025-12-04 01:02 latest -> ACME\n"
+        );
+    }
+
+    #[test]
+    fn owner_names_replace_numbers() {
+        let mut entries = sample();
+        entries[1].owner = Some("alice".into());
+        entries[1].group = Some("staff".into());
+        let out = show(&listing(entries, view(true)), Options::default());
+        let lines: Vec<&str> = out.lines().collect();
+        // Columns stay aligned; unnamed ids are shown as numbers.
+        assert_eq!(
+            lines[1],
+            "drwxr-xr-x 3 501   20      96 2025-12-04 01:02 ACME  @acme #client"
+        );
+        assert_eq!(
+            lines[2],
+            "-rw-r--r-- 1 alice staff 1536 2025-12-04 01:02 notes.txt"
         );
     }
 

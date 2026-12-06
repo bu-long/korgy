@@ -2,6 +2,7 @@
 //! metadata and, for folders inside a root, their Korgy metadata.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -44,6 +45,10 @@ pub struct Entry {
     pub gid: u32,
     /// Allocated size in 512-byte blocks.
     pub blocks: u64,
+    /// Owner and group names, once looked up with [`Names`]; `None` if
+    /// not looked up or unknown (then shown as numbers).
+    pub owner: Option<String>,
+    pub group: Option<String>,
     /// Where a symbolic link points.
     pub target: Option<PathBuf>,
     /// Korgy metadata of a folder inside a root, when asked for.
@@ -81,6 +86,8 @@ impl Entry {
             uid,
             gid,
             blocks,
+            owner: None,
+            group: None,
             target,
             id: None,
             aliases: Vec::new(),
@@ -133,6 +140,70 @@ impl Entry {
             !wanted.is_empty() && self.tags.iter().any(|have| slug(have) == wanted)
         })
     }
+}
+
+/// Owner and group names (`ls -l`), each id looked up once: a listing
+/// of a thousand files of one user asks the system once.
+#[derive(Debug, Default)]
+pub struct Names {
+    users: HashMap<u32, Option<String>>,
+    groups: HashMap<u32, Option<String>>,
+}
+
+impl Names {
+    /// Fills `owner` and `group` of each entry.
+    pub fn fill(&mut self, entries: &mut [Entry]) {
+        for e in entries {
+            e.owner = self.user(e.uid);
+            e.group = self.group(e.gid);
+        }
+    }
+
+    /// The user name of `uid`, if the system knows it.
+    pub fn user(&mut self, uid: u32) -> Option<String> {
+        self.users
+            .entry(uid)
+            .or_insert_with(|| user_name(uid))
+            .clone()
+    }
+
+    /// The group name of `gid`, if the system knows it.
+    pub fn group(&mut self, gid: u32) -> Option<String> {
+        self.groups
+            .entry(gid)
+            .or_insert_with(|| group_name(gid))
+            .clone()
+    }
+}
+
+/// Through the system's user database (`getpwuid_r`: local accounts,
+/// Directory Services on macOS, LDAP…), not `/etc/passwd`.
+#[cfg(unix)]
+fn user_name(uid: u32) -> Option<String> {
+    use nix::unistd::{Uid, User};
+    User::from_uid(Uid::from_raw(uid))
+        .ok()
+        .flatten()
+        .map(|u| u.name)
+}
+
+#[cfg(unix)]
+fn group_name(gid: u32) -> Option<String> {
+    use nix::unistd::{Gid, Group};
+    Group::from_gid(Gid::from_raw(gid))
+        .ok()
+        .flatten()
+        .map(|g| g.name)
+}
+
+#[cfg(not(unix))]
+fn user_name(_uid: u32) -> Option<String> {
+    None
+}
+
+#[cfg(not(unix))]
+fn group_name(_gid: u32) -> Option<String> {
+    None
 }
 
 /// Which entries starting with `.` to list.
@@ -337,6 +408,23 @@ mod tests {
             fs::write(tmp.path().join(f), "x".repeat(f.len())).unwrap();
         }
         tmp
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn owner_and_group_names() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = dir_with(&["f"], &[]);
+        let mut entries = read_dir(tmp.path(), Hidden::Skip).unwrap();
+        let mut names = Names::default();
+        names.fill(&mut entries);
+        // The current user owns the file and has a name.
+        let uid = fs::metadata(tmp.path().join("f")).unwrap().uid();
+        assert_eq!(entries[0].uid, uid);
+        assert!(entries[0].owner.as_deref().is_some_and(|n| !n.is_empty()));
+        assert!(entries[0].group.is_some());
+        // Unknown ids stay unnamed (shown as numbers).
+        assert_eq!(names.user(4_000_000_000), None);
     }
 
     #[test]

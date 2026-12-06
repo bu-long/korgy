@@ -156,6 +156,15 @@ pub fn run(ctx: &Context, args: &LsArgs) -> Result<(Listing, Vec<Warning>), CliE
         )?;
     }
 
+    // Owner and group names, for -l and structured output only: they
+    // are looked up in the system's user database.
+    if long || structured {
+        let mut names = ls::Names::default();
+        for g in &mut groups {
+            names.fill(&mut g.entries);
+        }
+    }
+
     Ok((
         Listing {
             groups,
