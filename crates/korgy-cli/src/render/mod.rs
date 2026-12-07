@@ -15,6 +15,7 @@ use crate::cmd::edit::{Edited, What};
 use crate::cmd::{Output, Warning};
 use crate::error::CliError;
 
+mod describe;
 mod folders;
 mod lists;
 pub mod style;
@@ -57,6 +58,7 @@ pub fn output(out: &mut impl Write, result: &Output, opts: &Options) -> io::Resu
     match result {
         Output::Init(i) => writeln!(out, "Initialized Korgy root in {}", i.path.display()),
         Output::Edit(e) => edited(out, e, opts.color),
+        Output::Describe(d) => describe::render(out, d, opts),
         Output::Folders(list) => folders::render(out, list, opts),
         Output::Tags(list) => lists::tags(out, list, opts),
         Output::Aliases(list) => lists::aliases(out, list, opts),
