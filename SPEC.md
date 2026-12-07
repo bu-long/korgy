@@ -1,6 +1,6 @@
 # Korgy — specification (requirements)
 
-> Draft v0.8. Project **Korgy**, repository `korgy`, command `gy`.
+> Draft v0.9. Project **Korgy**, repository `korgy`, command `gy`.
 > This document states *what* `gy` does. Architecture and implementation
 > choices belong to a separate design document.
 
@@ -88,7 +88,9 @@ Rules:
   use and must be preserved.
 - Alias and tag identity is their **slug** (§3.3): `#Client`, `#client` and
   `#CLIENT` are the same tag; `@Équipe Rouge` and `@equipe-rouge` are the same
-  alias. `gy` writes names as the user typed them.
+  alias. `gy` writes **tags in lower case** (`gy tag folder x Client` creates
+  `#client`) and aliases as the user typed them. Tags are always shown in
+  lower case, including tag files created by hand with capitals.
 - Allowed names: non-empty; no `/`, NUL or control characters; no leading or
   trailing whitespace. `gy` refuses `:` and the characters forbidden on
   Windows (`\ * ? " < > |`) so the tree stays portable.
