@@ -12,6 +12,11 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "PATH")]
     pub root: Option<PathBuf>,
 
+    /// When to use colors; `auto` follows NO_COLOR, CLICOLOR_FORCE and
+    /// whether the output is a terminal.
+    #[arg(long, global = true, value_enum, default_value_t = ColorChoice::Auto, value_name = "WHEN")]
+    pub color: ColorChoice,
+
     #[command(subcommand)]
     pub command: Command,
 }
@@ -86,6 +91,14 @@ pub struct ListArgs {
     /// Omit the table header.
     #[arg(long)]
     pub no_headers: bool,
+}
+
+/// `--color` (SPEC §4.1, §7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ColorChoice {
+    Auto,
+    Always,
+    Never,
 }
 
 /// Output format of listings (SPEC §4.1).
