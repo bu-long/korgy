@@ -22,6 +22,7 @@ mod lists;
 mod ls;
 pub mod style;
 mod table;
+mod transfer;
 
 use style::{Style, paint};
 
@@ -63,6 +64,7 @@ pub fn output(out: &mut impl Write, result: &Output, opts: &Options) -> io::Resu
         Output::Describe(d) => describe::render(out, d, opts),
         Output::Ls(l) => ls::render(out, l, opts),
         Output::Found(f) => find::render(out, f, opts),
+        Output::Transferred(t) => transfer::render(out, t),
         Output::Folders(list) => folders::render(out, list, opts),
         Output::Tags(list) => lists::tags(out, list, opts),
         Output::Aliases(list) => lists::aliases(out, list, opts),
@@ -232,6 +234,11 @@ pub fn warning(err: &mut impl Write, w: &Warning, color: bool) -> io::Result<()>
         Warning::CacheNotUpdated { reason } => writeln!(
             err,
             "the change was made but the cache was not updated ({reason}); the next `gy scan` will report it"
+        ),
+        Warning::MetadataNotCopied { path } => writeln!(
+            err,
+            "{} is outside every Korgy root: its aliases and tags were not copied",
+            path.display()
         ),
         Warning::Unreadable { path, reason } => {
             writeln!(err, "cannot read {}: {reason}", path.display())

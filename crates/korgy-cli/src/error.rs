@@ -26,6 +26,9 @@ pub enum CliError {
     #[error("refusing to delete without confirmation: not on a terminal; add --yes")]
     NeedsConfirmation,
 
+    #[error("-i needs a terminal to ask; use -n or -f instead")]
+    CannotAsk,
+
     #[error("cannot ask for confirmation")]
     Prompt(#[source] io::Error),
 }
@@ -34,7 +37,9 @@ impl CliError {
     pub fn kind(&self) -> ErrorKind {
         match self {
             Self::Korgy(e) => e.kind(),
-            Self::InvalidName { .. } | Self::NeedsConfirmation => ErrorKind::Usage,
+            Self::InvalidName { .. } | Self::NeedsConfirmation | Self::CannotAsk => {
+                ErrorKind::Usage
+            }
             Self::CurrentDir(_) | Self::NoCacheDir | Self::Prompt(_) => ErrorKind::Failure,
         }
     }

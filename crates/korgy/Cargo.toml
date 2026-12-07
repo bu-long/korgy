@@ -13,7 +13,7 @@ workspace = true
 [dependencies]
 getrandom = "0.4.3"
 icu_casemap = "2.4.0"
-nix = { version = "0.32.0", default-features = false, features = ["user"] }
+nix = { version = "0.32.0", default-features = false, features = ["fs", "user"] }
 regex = "1.13.2"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }

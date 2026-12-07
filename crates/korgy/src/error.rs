@@ -132,6 +132,22 @@ pub enum Error {
         name: String,
     },
 
+    /// Invalid `cp`/`mv` arguments (missing destination, several sources
+    /// to a non-directory, -T with a directory…).
+    #[error("{message}")]
+    BadTarget {
+        /// What is wrong, GNU-style.
+        message: String,
+    },
+
+    /// A `cp`/`mv` operation that cannot be done (copy a directory into
+    /// itself, same file, directory without -r…).
+    #[error("{message}")]
+    Transfer {
+        /// What is wrong, GNU-style.
+        message: String,
+    },
+
     /// An invalid `gy find` expression.
     #[error("find: {message}")]
     FindSyntax {
@@ -240,7 +256,9 @@ impl Error {
             | Self::EmptySlug { .. }
             | Self::InvalidPattern { .. }
             | Self::FindSyntax { .. }
-            | Self::FindNeedsRoot { .. } => ErrorKind::Usage,
+            | Self::FindNeedsRoot { .. }
+            | Self::BadTarget { .. } => ErrorKind::Usage,
+            Self::Transfer { .. } => ErrorKind::Failure,
             // The folder's state must be resolved before it can change.
             Self::MultipleMarkers { .. } | Self::InvalidMarker { .. } | Self::IdInUse { .. } => {
                 ErrorKind::Conflict
