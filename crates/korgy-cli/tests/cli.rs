@@ -713,6 +713,98 @@ fn find() {
 }
 
 #[test]
+fn cp() {
+    let (_t, base) = tmp(&["r/Clients/ACME/2026", "r/Archive", "outside"]);
+    let root = base.join("r");
+    let ok = |args: &[&str]| {
+        let r = gy(&root, &base, args);
+        assert_eq!(r.code, 0, "gy {args:?}: {}", r.stderr);
+        r
+    };
+    ok(&["init"]);
+    ok(&["alias", "fo", "Clients/ACME", "acme"]);
+    ok(&["tag", "fo", "Clients/ACME", "client"]);
+    fs::write(root.join("Clients/ACME/notes.txt"), "hello").unwrap();
+    ok(&["scan"]);
+
+    // A directory needs -r.
+    let r = gy(&root, &base, &["cp", "@acme", "Archive"]);
+    assert_eq!(r.code, 1);
+    assert!(
+        r.stderr.contains("-r not specified; omitting directory '"),
+        "{}",
+        r.stderr
+    );
+
+    // Copy into a directory, by alias: new identifier, tags, no aliases.
+    let r = ok(&["cp", "-rv", "@acme", "Archive"]);
+    assert!(
+        r.stdout
+            .contains("'Clients/ACME/notes.txt' -> 'Archive/ACME/notes.txt'\n"),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        r.stdout.contains("folder 'Archive/ACME': new identifier "),
+        "{}",
+        r.stdout
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("Archive/ACME/notes.txt")).unwrap(),
+        "hello"
+    );
+    let d = ok(&["describe", "fo", "Archive/ACME"]).stdout;
+    assert!(d.contains("Aliases:     -\nTags:        client\n"), "{d}");
+    assert_eq!(
+        ok(&["get", "fo", "-t", "client", "-o", "name"]).stdout,
+        "Archive/ACME\nClients/ACME\n"
+    );
+    // The cache was updated with the copy, and no identifier is duplicated.
+    let scan = ok(&["scan"]).stdout;
+    assert!(!scan.contains("duplicate"), "{scan}");
+
+    // --copy-aliases, then a conflict refuses before copying.
+    ok(&["cp", "-r", "--copy-aliases", "Clients/ACME", "Copy"]);
+    assert!(
+        ok(&["describe", "fo", "Copy"])
+            .stdout
+            .contains("Aliases:     acme-copy\n")
+    );
+    let r = gy(
+        &root,
+        &base,
+        &["cp", "-r", "--copy-aliases", "Clients/ACME", "Copy2"],
+    );
+    assert_eq!(r.code, 1, "{}", r.stderr);
+    assert!(r.stderr.contains("'@acme-copy'"), "{}", r.stderr);
+    assert!(!root.join("Copy2").exists());
+
+    // Outside every root: data only, with a warning.
+    let r = ok(&["cp", "-r", "@acme", "../outside"]);
+    assert!(
+        r.stderr.contains("its aliases and tags were not copied"),
+        "{}",
+        r.stderr
+    );
+    assert!(base.join("outside/ACME/notes.txt").exists());
+
+    // Files: -n, backups, -t, -T.
+    fs::write(root.join("a.txt"), "A").unwrap();
+    fs::write(root.join("b.txt"), "B").unwrap();
+    ok(&["cp", "-n", "a.txt", "b.txt"]);
+    assert_eq!(fs::read_to_string(root.join("b.txt")).unwrap(), "B");
+    let r = ok(&["cp", "-v", "-b", "a.txt", "b.txt"]);
+    assert_eq!(r.stdout, "'a.txt' -> 'b.txt' (backup: 'b.txt~')\n");
+    assert_eq!(fs::read_to_string(root.join("b.txt~")).unwrap(), "B");
+    ok(&["cp", "-t", "Archive", "a.txt", "b.txt"]);
+    assert!(root.join("Archive/a.txt").exists() && root.join("Archive/b.txt").exists());
+    let r = gy(&root, &base, &["cp", "-T", "a.txt", "b.txt", "Archive"]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    // -i without a terminal cannot ask.
+    assert_eq!(gy(&root, &base, &["cp", "-i", "a.txt", "b.txt"]).code, 2);
+}
+
+#[test]
 fn scan_needs_a_root_id() {
     let (_t, base) = tmp(&["r/.korgy"]);
     let r = gy(&base.join("r"), &base, &["scan"]);

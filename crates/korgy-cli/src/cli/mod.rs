@@ -38,6 +38,9 @@ pub enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// Copy files and folders (GNU cp options); copies get new identifiers.
+    #[command(disable_help_flag = true)]
+    Cp(CpArgs),
     /// Search the tree with GNU find expressions and Korgy tests.
     #[command(disable_help_flag = true)]
     Find(FindArgs),
@@ -74,6 +77,74 @@ pub enum Command {
 pub enum FolderResource {
     #[value(name = "folder", alias = "folders", alias = "fo")]
     Folder,
+}
+
+/// Options `gy cp` and `gy mv` share (GNU, SPEC §5.7).
+#[derive(Debug, Args)]
+pub struct TransferArgs {
+    /// SOURCE... DEST, or SOURCE... with -t (paths or @alias).
+    #[arg(value_name = "SOURCE... DEST", required = true)]
+    pub paths: Vec<PathBuf>,
+    /// Ask before overwriting.
+    #[arg(short = 'i', long, overrides_with_all = ["no_clobber", "force"])]
+    pub interactive: bool,
+    /// Never overwrite an existing file.
+    #[arg(short = 'n', long, overrides_with_all = ["interactive", "force"])]
+    pub no_clobber: bool,
+    /// Do not ask before overwriting (cp: also remove targets that cannot
+    /// be opened).
+    #[arg(short = 'f', long, overrides_with_all = ["interactive", "no_clobber"])]
+    pub force: bool,
+    /// Only replace a target older than its source, or missing.
+    #[arg(short = 'u', long)]
+    pub update: bool,
+    /// Explain what is being done.
+    #[arg(short = 'v', long)]
+    pub verbose: bool,
+    /// Copy or move every SOURCE into DIRECTORY.
+    #[arg(short = 't', long, value_name = "DIRECTORY")]
+    pub target_directory: Option<PathBuf>,
+    /// Treat DEST as a normal file, even if it is a directory.
+    #[arg(short = 'T', long, conflicts_with = "target_directory")]
+    pub no_target_directory: bool,
+    /// Back up each existing target: none/off, numbered/t, existing/nil,
+    /// simple/never (default: existing).
+    #[arg(long, value_name = "CONTROL", num_args = 0..=1, require_equals = true, default_missing_value = "existing")]
+    pub backup: Option<String>,
+    /// Like --backup, without a CONTROL.
+    #[arg(short = 'b')]
+    pub backup_default: bool,
+    /// Suffix of simple backups.
+    #[arg(short = 'S', long, value_name = "SUFFIX", default_value = "~")]
+    pub suffix: String,
+    /// Print help.
+    #[arg(long, action = clap::ArgAction::Help)]
+    pub help: Option<bool>,
+}
+
+/// Arguments of `gy cp` (SPEC §5.7).
+#[derive(Debug, Args)]
+pub struct CpArgs {
+    #[command(flatten)]
+    pub common: TransferArgs,
+    /// Copy directories recursively.
+    #[arg(short = 'r', short_alias = 'R', long)]
+    pub recursive: bool,
+    /// Same as -R --preserve=all, without following links.
+    #[arg(short = 'a', long)]
+    pub archive: bool,
+    /// Same as --preserve=mode,ownership,timestamps.
+    #[arg(short = 'p')]
+    pub preserve_default: bool,
+    /// Preserve these attributes: mode, ownership, timestamps, all.
+    #[arg(long, value_name = "ATTR_LIST", num_args = 0..=1, require_equals = true, default_missing_value = "mode,ownership,timestamps", value_delimiter = ',')]
+    pub preserve: Option<Vec<String>>,
+    /// Copy no Korgy metadata.
+    #[arg(long, conflicts_with = "copy_aliases")]
+    pub no_meta: bool,
+    /// Also copy aliases, with the suffix `-copy`; fails if one is taken.
+    #[arg(long)]
+    pub copy_aliases: bool,
 }
 
 /// Arguments of `gy find` (SPEC §5.7). The expression is parsed by Korgy,
