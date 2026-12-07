@@ -38,6 +38,9 @@ pub enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// Search the tree with GNU find expressions and Korgy tests.
+    #[command(disable_help_flag = true)]
+    Find(FindArgs),
     /// List directory contents, with aliases and tags (GNU ls options).
     #[command(disable_help_flag = true)]
     Ls(LsArgs),
@@ -71,6 +74,29 @@ pub enum Command {
 pub enum FolderResource {
     #[value(name = "folder", alias = "folders", alias = "fo")]
     Folder,
+}
+
+/// Arguments of `gy find` (SPEC §5.7). The expression is parsed by Korgy,
+/// not clap (DESIGN §8), so options of `gy find` itself come first.
+#[derive(Debug, Args)]
+pub struct FindArgs {
+    /// Output format of the results (`-o` is OR, as in GNU find).
+    #[arg(long, value_enum, value_name = "FORMAT")]
+    pub output: Option<OutputFormat>,
+    /// Print help.
+    #[arg(long, action = clap::ArgAction::Help)]
+    pub help: Option<bool>,
+    /// Starting points (paths or @alias; default `.`), then the expression:
+    /// tests -name -iname -path -ipath -regex -iregex -type d|f|l -mtime
+    /// -mmin -newer -size -empty, Korgy tests -tag -alias -id -slug
+    /// -has-meta, options -maxdepth -mindepth, actions -print -print0
+    /// -prune, operators ( ) ! -not -a -and -o -or.
+    #[arg(
+        trailing_var_arg = true,
+        allow_hyphen_values = true,
+        value_name = "STARTING-POINT... EXPRESSION"
+    )]
+    pub args: Vec<String>,
 }
 
 /// `ls --time-style` (in UTC).

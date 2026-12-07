@@ -132,6 +132,20 @@ pub enum Error {
         name: String,
     },
 
+    /// An invalid `gy find` expression.
+    #[error("find: {message}")]
+    FindSyntax {
+        /// What is wrong, e.g. "unknown predicate `-foo`".
+        message: String,
+    },
+
+    /// A `gy find` test on Korgy metadata outside a root.
+    #[error("find: {test} needs a Korgy root, and none contains the starting points")]
+    FindNeedsRoot {
+        /// The test, e.g. `-tag`.
+        test: String,
+    },
+
     /// An invalid `--regex` pattern.
     #[error("invalid regular expression '{pattern}'")]
     InvalidPattern {
@@ -224,7 +238,9 @@ impl Error {
             | Self::NotADirectory { .. }
             | Self::AddAndRemove { .. }
             | Self::EmptySlug { .. }
-            | Self::InvalidPattern { .. } => ErrorKind::Usage,
+            | Self::InvalidPattern { .. }
+            | Self::FindSyntax { .. }
+            | Self::FindNeedsRoot { .. } => ErrorKind::Usage,
             // The folder's state must be resolved before it can change.
             Self::MultipleMarkers { .. } | Self::InvalidMarker { .. } | Self::IdInUse { .. } => {
                 ErrorKind::Conflict

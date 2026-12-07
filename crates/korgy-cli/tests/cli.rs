@@ -649,6 +649,70 @@ fn ls() {
 }
 
 #[test]
+fn find() {
+    let (_t, base) = tmp(&["r/Clients/ACME", "r/Clients/Other", "r/Archive"]);
+    let root = base.join("r");
+    assert_eq!(gy(&root, &base, &["init"]).code, 0);
+    assert_eq!(
+        gy(&root, &base, &["alias", "fo", "Clients/ACME", "acme"]).code,
+        0
+    );
+    assert_eq!(
+        gy(&root, &base, &["tag", "fo", "Clients/ACME", "client"]).code,
+        0
+    );
+    fs::write(root.join("Clients/ACME/notes.txt"), "hello").unwrap();
+
+    let out = |args: &[&str]| {
+        let r = gy(&root, &base, args);
+        assert_eq!(r.code, 0, "gy {args:?}: {}", r.stderr);
+        r.stdout
+    };
+    // Default: everything below ., markers and .korgy/ excluded.
+    assert_eq!(
+        out(&["find"]),
+        ".\n./Archive\n./Clients\n./Clients/ACME\n./Clients/ACME/notes.txt\n./Clients/Other\n"
+    );
+    assert_eq!(
+        out(&["find", "Clients", "-tag", "client"]),
+        "Clients/ACME\n"
+    );
+    assert_eq!(out(&["find", "@acme", "-type", "f"]), "@acme/notes.txt\n");
+    assert_eq!(
+        out(&[
+            "find", ".", "-name", "Clients", "-prune", "-o", "-type", "d", "-print"
+        ]),
+        ".\n./Archive\n"
+    );
+    assert_eq!(
+        out(&["find", "-name", "*.txt", "-print0"]),
+        "./Clients/ACME/notes.txt\0"
+    );
+    let json = out(&["find", "--output", "json", ".", "-has-meta"]);
+    assert!(
+        json.contains(r#""path":"./Clients/ACME","type":"directory""#),
+        "{json}"
+    );
+    assert!(
+        json.contains(r#""aliases":["acme"],"tags":["client"]"#),
+        "{json}"
+    );
+
+    let r = gy(&root, &base, &["find", ".", "-exec", "rm", "{}", ";"]);
+    assert_eq!(r.code, 2);
+    assert!(
+        r.stderr.contains("gy never executes other programs"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(gy(&root, &base, &["find", ".", "-bogus"]).code, 2);
+    // Outside a root, Korgy tests cannot work.
+    let r = gy(&base, &base, &["find", "-tag", "x"]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(r.stderr.contains("needs a Korgy root"), "{}", r.stderr);
+}
+
+#[test]
 fn scan_needs_a_root_id() {
     let (_t, base) = tmp(&["r/.korgy"]);
     let r = gy(&base.join("r"), &base, &["scan"]);

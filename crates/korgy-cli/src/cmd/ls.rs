@@ -260,7 +260,7 @@ fn list_dir(
 
 /// A reference: `@alias` (needs a root) or a path, relative to the current
 /// directory, else to the root (DESIGN §8).
-fn resolve(
+pub(crate) fn resolve(
     ctx: &Context,
     root: Option<&Root>,
     reference: &Path,
