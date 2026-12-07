@@ -340,6 +340,8 @@ dependencies = [
  "icu_casemap",
  "regex",
  "rusqlite",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
  "unicode-normalization",

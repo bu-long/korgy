@@ -74,6 +74,8 @@ folder identifier**, holding one attribute file per value:
       @acme          # alias
       #client        # tag
       #archived      # tag
+  log/               # deletions made by `gy scan --prune` (§5.6)
+    20261204T101500Z-0uqbvw76n5mf.json
 ```
 
 | Attribute file | Meaning |
@@ -205,7 +207,10 @@ Reports changes made outside Korgy:
 - **new** or removed attribute files in `.korgy/byid/`, alias conflicts.
 
 `--full` rebuilds the cache from scratch (no change report);
-`--prune` removes orphaned metadata after confirmation.
+`--prune` deletes orphaned metadata (the whole `.korgy/byid/<id>/` directory
+of each identifier no folder carries) after confirmation (`--yes` skips it,
+and is required without a terminal), and records each deletion in
+`.korgy/log/`, one file per entry.
 
 ### 5.7 File-system commands: `gy ls`, `gy cp`, `gy mv`, `gy find`
 

@@ -22,14 +22,20 @@ pub enum CliError {
 
     #[error("cannot find a cache directory: HOME is not set")]
     NoCacheDir,
+
+    #[error("refusing to delete without confirmation: not on a terminal; add --yes")]
+    NeedsConfirmation,
+
+    #[error("cannot ask for confirmation")]
+    Prompt(#[source] io::Error),
 }
 
 impl CliError {
     pub fn kind(&self) -> ErrorKind {
         match self {
             Self::Korgy(e) => e.kind(),
-            Self::InvalidName { .. } => ErrorKind::Usage,
-            Self::CurrentDir(_) | Self::NoCacheDir => ErrorKind::Failure,
+            Self::InvalidName { .. } | Self::NeedsConfirmation => ErrorKind::Usage,
+            Self::CurrentDir(_) | Self::NoCacheDir | Self::Prompt(_) => ErrorKind::Failure,
         }
     }
 }

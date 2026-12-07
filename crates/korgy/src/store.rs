@@ -155,6 +155,23 @@ pub fn folder_id(folder: &Path) -> Result<Option<Id>> {
     Ok(found)
 }
 
+/// Deletes the whole metadata directory of `id` (`gy scan --prune`) and
+/// returns the names of the entries it held, sorted, for the log.
+///
+/// The caller must have checked that no folder carries `id` and asked for
+/// confirmation: this is the one place `gy` deletes metadata it did not
+/// just create (CLAUDE.md: only when a command explicitly does so).
+pub fn prune(root: &Root, id: &Id) -> Result<Vec<String>> {
+    let dir = root.meta_dir(id);
+    let mut removed: Vec<String> = fs::read_dir(&dir)
+        .map_err(io_err(&dir))?
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .collect();
+    removed.sort();
+    fs::remove_dir_all(&dir).map_err(io_err(&dir))?;
+    Ok(removed)
+}
+
 /// Identifiers of every folder that has alias `name` (compared by slug),
 /// read from `.korgy/byid/`, sorted.
 ///
@@ -779,6 +796,24 @@ mod tests {
                 path.display()
             );
         }
+    }
+
+    #[test]
+    fn prune_removes_the_whole_directory() {
+        let fx = Fixture::new(&[]);
+        let id = Id::parse("k3f9x2m7q8ab").unwrap();
+        let dir = fx.root.meta_dir(&id);
+        fs::create_dir_all(&dir).unwrap();
+        for f in ["@acme", "#client", "notes.txt"] {
+            fs::write(dir.join(f), "").unwrap();
+        }
+        let removed = prune(&fx.root, &id).unwrap();
+        assert_eq!(removed, ["#client", "@acme", "notes.txt"]);
+        assert!(!dir.exists());
+        assert!(
+            fx.root.byid_dir().exists(),
+            "only the identifier's directory goes"
+        );
     }
 
     #[test]

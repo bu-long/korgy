@@ -533,6 +533,15 @@ fn first_match(
         })
 }
 
+impl Index {
+    /// Forgets the metadata of `id` after `gy scan --prune` removed it.
+    pub fn forget(&mut self, id: &Id) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM attr WHERE id = ?1", [id.as_str()])?;
+        Ok(())
+    }
+}
+
 /// Finds the folder with alias `name` (DESIGN §8). Returns its absolute
 /// path.
 ///

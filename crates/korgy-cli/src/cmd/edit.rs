@@ -190,6 +190,7 @@ mod tests {
                 root: None,
                 cache_home: Some(cache.path().to_path_buf()),
                 stale_after: crate::cmd::STALE_AFTER,
+                prompt: None,
             };
             Self {
                 _tmp: tmp,
