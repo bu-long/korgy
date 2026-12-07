@@ -4,6 +4,7 @@
 //! the `korgy-cli` crate (binary `gy`). See `SPEC.md` and `DESIGN.md`.
 
 pub mod error;
+pub mod fsops;
 pub mod id;
 pub mod index;
 pub mod log;

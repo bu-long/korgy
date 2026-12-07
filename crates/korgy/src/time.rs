@@ -40,6 +40,18 @@ fn utc(secs: i64) -> (i64, i64, i64, i64, i64, i64) {
     (y, m, d, rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
+/// `YYYY-MM-DD HH:MM:SS +0000` (`ls --time-style=full-iso`, in UTC).
+pub fn utc_seconds(secs: i64) -> String {
+    let (y, mo, d, h, mi, s) = utc(secs);
+    format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02} +0000")
+}
+
+/// `YYYY-MM-DD`.
+pub fn utc_date(secs: i64) -> String {
+    let (y, mo, d, ..) = utc(secs);
+    format!("{y:04}-{mo:02}-{d:02}")
+}
+
 /// `YYYYMMDDTHHMMSSZ`, for file names that sort chronologically.
 pub fn utc_compact(secs: i64) -> String {
     let (y, mo, d, h, mi, s) = utc(secs);
@@ -57,5 +69,10 @@ mod tests {
         assert_eq!(utc_rfc3339(1_764_806_400 + 3_723), "2025-12-04T01:02:03Z");
         assert_eq!(utc_minutes(-1), "1969-12-31 23:59");
         assert_eq!(utc_compact(1_764_806_400 + 3_723), "20251204T010203Z");
+        assert_eq!(
+            utc_seconds(1_764_806_400 + 3_723),
+            "2025-12-04 01:02:03 +0000"
+        );
+        assert_eq!(utc_date(1_764_806_400 + 3_723), "2025-12-04");
     }
 }

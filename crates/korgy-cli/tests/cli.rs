@@ -581,6 +581,74 @@ fn describe_folder() {
 }
 
 #[test]
+fn ls() {
+    let (_t, base) = tmp(&["r/Clients/ACME", "r/Clients/Other", "outside/x"]);
+    let root = base.join("r");
+    assert_eq!(gy(&root, &base, &["init"]).code, 0);
+    assert_eq!(
+        gy(&root, &base, &["alias", "fo", "Clients/ACME", "acme"]).code,
+        0
+    );
+    assert_eq!(
+        gy(&root, &base, &["tag", "fo", "Clients/ACME", "client"]).code,
+        0
+    );
+    fs::write(root.join("Clients/notes.txt"), "hello").unwrap();
+    fs::write(root.join("Clients/.hidden"), "").unwrap();
+
+    let out = |args: &[&str]| {
+        let r = gy(&root, &base, args);
+        assert_eq!(r.code, 0, "gy {args:?}: {}", r.stderr);
+        r.stdout
+    };
+    // Piped: one per line, dot files hidden, markers never content.
+    assert_eq!(out(&["ls", "Clients"]), "ACME\nnotes.txt\nOther\n");
+    assert_eq!(
+        out(&["ls", "-A", "Clients"]),
+        "ACME\n.hidden\nnotes.txt\nOther\n"
+    );
+    assert_eq!(
+        out(&["ls", "--show-meta", "Clients"]),
+        "ACME  @acme #client\nnotes.txt\nOther\n"
+    );
+    assert_eq!(out(&["ls", "--tag", "client", "Clients"]), "ACME\n");
+    assert_eq!(
+        out(&["ls", "-F", "@acme", "Clients/notes.txt"]),
+        "Clients/notes.txt\n\n@acme:\n"
+    );
+
+    let long = out(&["ls", "-l", "Clients"]);
+    let lines: Vec<&str> = long.lines().collect();
+    assert!(lines[0].starts_with("total "), "{long}");
+    assert!(
+        lines[1].starts_with("drwx") && lines[1].ends_with(" ACME  @acme #client"),
+        "{long}"
+    );
+    assert!(
+        lines[2].starts_with("-rw") && lines[2].contains(" 5 ") && lines[2].ends_with(" notes.txt"),
+        "{long}"
+    );
+
+    assert_eq!(
+        out(&["ls", "-o", "name", "Clients"]),
+        "Clients/ACME\nClients/notes.txt\nClients/Other\n"
+    );
+    assert!(
+        out(&["ls", "-o", "json", "Clients"])
+            .contains(r#""path":"Clients/ACME","type":"directory""#)
+    );
+
+    // -h is human-readable sizes, not help; --help still works.
+    assert!(out(&["ls", "-lh", "Clients"]).contains(" 5 "));
+    assert!(out(&["ls", "--help"]).contains("Usage: gy ls"));
+
+    // Outside a root: lists, without metadata.
+    let r = gy(&base.join("outside"), &base, &["ls", "-l"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.stdout.ends_with(" x\n"), "{}", r.stdout);
+}
+
+#[test]
 fn scan_needs_a_root_id() {
     let (_t, base) = tmp(&["r/.korgy"]);
     let r = gy(&base.join("r"), &base, &["scan"]);
