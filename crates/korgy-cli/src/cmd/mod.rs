@@ -12,6 +12,7 @@ use crate::error::CliError;
 
 pub mod describe;
 pub mod edit;
+pub mod find;
 pub mod get;
 pub mod init;
 pub mod ls;
@@ -49,6 +50,8 @@ pub enum Warning {
     CacheNotUpdated { reason: String },
     /// Metadata was pruned but the log entry could not be written.
     NotLogged { id: korgy::id::Id, reason: String },
+    /// A directory could not be read; the rest was searched.
+    Unreadable { path: PathBuf, reason: String },
 }
 
 /// A command's result and its warnings.
@@ -130,6 +133,7 @@ pub enum Output {
     Edit(edit::Edited),
     Describe(describe::Described),
     Ls(ls::Listing),
+    Found(find::FindResult),
     Folders(get::FolderList),
     Tags(get::TagList),
     Aliases(get::AliasList),
@@ -165,6 +169,10 @@ pub fn run(command: Command, ctx: &Context) -> Result<Response, CliError> {
         Command::Init { path } => init::run(ctx, path.as_deref()).map(|i| plain(Output::Init(i))),
         Command::Tag(args) => edit(edit::What::Tag, &args, false),
         Command::Alias { edit: args, force } => edit(edit::What::Alias, &args, force),
+        Command::Find(args) => find::run(ctx, &args).map(|(f, warnings)| Response {
+            output: Output::Found(f),
+            warnings,
+        }),
         Command::Ls(args) => ls::run(ctx, &args).map(|(l, warnings)| Response {
             output: Output::Ls(l),
             warnings,

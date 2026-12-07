@@ -16,6 +16,7 @@ use crate::cmd::{Output, Warning};
 use crate::error::CliError;
 
 mod describe;
+mod find;
 mod folders;
 mod lists;
 mod ls;
@@ -61,6 +62,7 @@ pub fn output(out: &mut impl Write, result: &Output, opts: &Options) -> io::Resu
         Output::Edit(e) => edited(out, e, opts.color),
         Output::Describe(d) => describe::render(out, d, opts),
         Output::Ls(l) => ls::render(out, l, opts),
+        Output::Found(f) => find::render(out, f, opts),
         Output::Folders(list) => folders::render(out, list, opts),
         Output::Tags(list) => lists::tags(out, list, opts),
         Output::Aliases(list) => lists::aliases(out, list, opts),
@@ -231,6 +233,9 @@ pub fn warning(err: &mut impl Write, w: &Warning, color: bool) -> io::Result<()>
             err,
             "the change was made but the cache was not updated ({reason}); the next `gy scan` will report it"
         ),
+        Warning::Unreadable { path, reason } => {
+            writeln!(err, "cannot read {}: {reason}", path.display())
+        }
         Warning::NotLogged { id, reason } => writeln!(
             err,
             "the metadata of {id} was deleted but could not be recorded in .korgy/log/ ({reason})"
