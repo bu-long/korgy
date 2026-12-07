@@ -641,3 +641,66 @@ mod listings {
         assert_eq!(aliases[0].id, a);
     }
 }
+
+mod moves {
+    use super::*;
+
+    #[test]
+    fn recorded_move_within_a_root_is_not_reported() {
+        let fx = Fixture::new(&["a/sub", "dest", "empty"]);
+        fx.tag("a", &[alias("acme")]);
+        fx.tag("a/sub", &[tag("deep")]);
+        fx.scan();
+
+        fs::rename(fx.path("a"), fx.path("dest/a2")).unwrap();
+        fx.index()
+            .record_move(Path::new("a"), Path::new("dest/a2"))
+            .unwrap();
+        assert!(fx.scan().is_clean());
+        assert_eq!(fx.resolve("acme").unwrap(), fx.path("dest/a2"));
+        // Parent links follow.
+        assert_eq!(
+            fx.rows(
+                "SELECT CAST(p.path AS TEXT) FROM folder f JOIN folder p ON f.parent = p.rowid
+                 WHERE f.path = CAST('dest/a2/sub' AS BLOB)"
+            ),
+            ["dest/a2"]
+        );
+
+        // Onto an empty directory, which disappears.
+        fs::remove_dir(fx.path("empty")).unwrap();
+        fs::rename(fx.path("dest/a2"), fx.path("empty")).unwrap();
+        fx.index()
+            .record_move(Path::new("dest/a2"), Path::new("empty"))
+            .unwrap();
+        assert!(fx.scan().is_clean());
+    }
+
+    #[test]
+    fn recorded_moves_between_roots_are_not_reported() {
+        let one = Fixture::new(&["a/sub"]);
+        let two = Fixture::new(&[]);
+        let id = one.tag("a", &[alias("acme"), tag("client")]);
+        one.scan();
+        two.scan();
+
+        // What gy mv does: data, metadata, then both caches.
+        fs::rename(one.path("a"), two.path("a")).unwrap();
+        fs::rename(one.root.meta_dir(&id), two.root.meta_dir(&id))
+            .or_else(|_| {
+                fs::create_dir_all(two.root.byid_dir())?;
+                fs::rename(one.root.meta_dir(&id), two.root.meta_dir(&id))
+            })
+            .unwrap();
+        one.index()
+            .record_removal(Path::new("a"), std::slice::from_ref(&id))
+            .unwrap();
+        two.index()
+            .record_import(&two.root, Path::new("a"))
+            .unwrap();
+
+        assert!(one.scan().is_clean());
+        assert!(two.scan().is_clean());
+        assert_eq!(two.resolve("acme").unwrap(), two.path("a"));
+    }
+}

@@ -17,6 +17,7 @@ pub mod find;
 pub mod get;
 pub mod init;
 pub mod ls;
+pub mod mv;
 pub mod scan;
 
 /// Where a command runs: everything it would otherwise read from the
@@ -55,6 +56,8 @@ pub enum Warning {
     Unreadable { path: PathBuf, reason: String },
     /// A copy has metadata but lands outside every root.
     MetadataNotCopied { path: PathBuf },
+    /// Folders moved out of every root; their metadata stays, orphaned.
+    MetadataLeftBehind { path: PathBuf, count: usize },
 }
 
 /// A command's result and its warnings.
@@ -173,6 +176,10 @@ pub fn run(command: Command, ctx: &Context) -> Result<Response, CliError> {
         Command::Init { path } => init::run(ctx, path.as_deref()).map(|i| plain(Output::Init(i))),
         Command::Tag(args) => edit(edit::What::Tag, &args, false),
         Command::Alias { edit: args, force } => edit(edit::What::Alias, &args, force),
+        Command::Mv(args) => mv::run(ctx, &args).map(|(t, warnings)| Response {
+            output: Output::Transferred(t),
+            warnings,
+        }),
         Command::Cp(args) => cp::run(ctx, &args).map(|(t, warnings)| Response {
             output: Output::Transferred(t),
             warnings,

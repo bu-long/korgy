@@ -235,6 +235,12 @@ pub fn warning(err: &mut impl Write, w: &Warning, color: bool) -> io::Result<()>
             err,
             "the change was made but the cache was not updated ({reason}); the next `gy scan` will report it"
         ),
+        Warning::MetadataLeftBehind { path, count } => writeln!(
+            err,
+            "{} is now outside every Korgy root: the metadata of {count} folder{} stays behind, orphaned (`gy scan --prune` in the old root deletes it)",
+            path.display(),
+            if *count == 1 { "" } else { "s" }
+        ),
         Warning::MetadataNotCopied { path } => writeln!(
             err,
             "{} is outside every Korgy root: its aliases and tags were not copied",

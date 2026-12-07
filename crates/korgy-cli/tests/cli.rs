@@ -805,6 +805,75 @@ fn cp() {
 }
 
 #[test]
+fn mv() {
+    let (_t, base) = tmp(&["one/Clients/ACME/2026", "one/Archive", "two/In"]);
+    let (one, two) = (base.join("one"), base.join("two"));
+    let ok = |cwd: &Path, args: &[&str]| {
+        let r = gy(cwd, &base, args);
+        assert_eq!(r.code, 0, "gy {args:?}: {}", r.stderr);
+        r
+    };
+    ok(&one, &["init"]);
+    ok(&two, &["init"]);
+    ok(&one, &["alias", "fo", "Clients/ACME", "acme"]);
+    ok(&one, &["tag", "fo", "Clients/ACME", "client"]);
+    ok(&one, &["scan"]);
+    ok(&two, &["scan"]);
+
+    // Within a root, by alias: a rename; the cache follows.
+    let r = ok(&one, &["mv", "-v", "@acme", "Archive"]);
+    assert_eq!(r.stdout, "renamed 'Clients/ACME' -> 'Archive/ACME'\n");
+    assert_eq!(
+        ok(&one, &["describe", "fo", "@acme", "-o", "name"]).stdout,
+        "Archive/ACME\n"
+    );
+    assert_eq!(
+        ok(&one, &["scan"]).stdout,
+        "scanned 5 folders: no changes\n"
+    );
+
+    // To another root: the metadata follows; both caches stay in step.
+    ok(&one, &["mv", "@acme", "../two/In"]);
+    assert_eq!(
+        ok(&two, &["get", "fo", "-t", "client", "-o", "name"]).stdout,
+        "In/ACME\n"
+    );
+    assert_eq!(
+        ok(&two, &["describe", "fo", "@acme", "-o", "name"]).stdout,
+        "In/ACME\n"
+    );
+    assert_eq!(gy(&one, &base, &["describe", "fo", "@acme"]).code, 3);
+    assert!(ok(&one, &["scan"]).stdout.ends_with(": no changes\n"));
+    assert!(ok(&two, &["scan"]).stdout.ends_with(": no changes\n"));
+
+    // Out of every root: a warning; the metadata stays, orphaned.
+    let r = ok(&two, &["mv", "In/ACME", ".."]);
+    assert!(
+        r.stderr.contains("outside every Korgy root"),
+        "{}",
+        r.stderr
+    );
+    assert!(base.join("ACME/2026").is_dir());
+    assert!(ok(&two, &["scan"]).stdout.contains("orphaned"));
+
+    // Files: -n, backups, -T, errors.
+    fs::write(one.join("a.txt"), "A").unwrap();
+    fs::write(one.join("b.txt"), "B").unwrap();
+    ok(&one, &["mv", "-n", "a.txt", "b.txt"]);
+    assert_eq!(fs::read_to_string(one.join("b.txt")).unwrap(), "B");
+    let r = ok(&one, &["mv", "-v", "-b", "a.txt", "b.txt"]);
+    assert_eq!(r.stdout, "renamed 'a.txt' -> 'b.txt' (backup: 'b.txt~')\n");
+    assert!(!one.join("a.txt").exists());
+    let r = gy(&one, &base, &["mv", "Archive", "Archive/inside"]);
+    assert_eq!(r.code, 1);
+    assert!(
+        r.stderr.contains("to a subdirectory of itself"),
+        "{}",
+        r.stderr
+    );
+}
+
+#[test]
 fn scan_needs_a_root_id() {
     let (_t, base) = tmp(&["r/.korgy"]);
     let r = gy(&base.join("r"), &base, &["scan"]);
