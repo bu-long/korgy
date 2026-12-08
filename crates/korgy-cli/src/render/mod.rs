@@ -15,6 +15,7 @@ use crate::cmd::edit::{Edited, What};
 use crate::cmd::{Output, Warning};
 use crate::error::CliError;
 
+mod config;
 mod describe;
 mod find;
 mod folders;
@@ -65,6 +66,7 @@ pub fn output(out: &mut impl Write, result: &Output, opts: &Options) -> io::Resu
         Output::Ls(l) => ls::render(out, l, opts),
         Output::Found(f) => find::render(out, f, opts),
         Output::Transferred(t) => transfer::render(out, t),
+        Output::Config(c) => config::render(out, c, opts),
         Output::Folders(list) => folders::render(out, list, opts),
         Output::Tags(list) => lists::tags(out, list, opts),
         Output::Aliases(list) => lists::aliases(out, list, opts),

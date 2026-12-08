@@ -32,6 +32,11 @@ fn gy(cwd: &Path, home: &Path, args: &[&str]) -> Run {
         .env_remove("NO_COLOR")
         // The cache then goes under the temporary HOME, never the real one.
         .env_remove("XDG_CACHE_HOME")
+        // Never the real configuration: only the temporary HOME's.
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("KORGY_ROOT")
+        .env_remove("KORGY_COLOR")
+        .env_remove("KORGY_STALE_AFTER")
         .output()
         .unwrap();
     Run {
@@ -507,6 +512,11 @@ fn colors() {
             .current_dir(&root)
             .env("HOME", &base)
             .env_remove("XDG_CACHE_HOME")
+            // Never the real configuration: only the temporary HOME's.
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("KORGY_ROOT")
+            .env_remove("KORGY_COLOR")
+            .env_remove("KORGY_STALE_AFTER")
             .env_remove("NO_COLOR")
             .env_remove("CLICOLOR_FORCE");
         for (k, v) in vars {
@@ -871,6 +881,81 @@ fn mv() {
         "{}",
         r.stderr
     );
+}
+
+#[test]
+fn config_and_named_roots() {
+    let (_t, base) = tmp(&["work/Clients/ACME", "home", "elsewhere"]);
+    let work = base.join("work");
+    let elsewhere = base.join("elsewhere");
+    let ok = |cwd: &Path, args: &[&str]| {
+        let r = gy(cwd, &base, args);
+        assert_eq!(r.code, 0, "gy {args:?}: {}", r.stderr);
+        r.stdout
+    };
+    ok(&work, &["init"]);
+    ok(&base.join("home"), &["init"]);
+    ok(&work, &["alias", "fo", "Clients/ACME", "acme"]);
+
+    assert!(ok(&base, &["config", "view"]).contains("(empty"));
+    // Outside every root, nothing to work on...
+    assert_eq!(gy(&elsewhere, &base, &["get", "fo"]).code, 1);
+    // ...until a named root is current.
+    ok(&base, &["config", "set", "roots.work", "work"]);
+    ok(&base, &["config", "set", "roots.home", "home"]);
+    ok(&base, &["config", "use-root", "work"]);
+    assert_eq!(
+        ok(&elsewhere, &["get", "fo", "acme", "-o", "name"]),
+        "Clients/ACME\n"
+    );
+    assert_eq!(
+        ok(&base, &["config", "get-roots"]),
+        format!(
+            "CURRENT   NAME   PATH\n          home   {}\n*         work   {}\n",
+            base.join("home").display(),
+            work.display()
+        )
+    );
+    // --root still wins.
+    assert_eq!(
+        ok(
+            &elsewhere,
+            &["--root", "../home", "get", "fo", "-o", "name"]
+        ),
+        ""
+    );
+
+    // The file, as written.
+    let view = ok(&base, &["config", "view"]);
+    assert!(
+        view.contains("current-root = \"work\"\n\n[roots]\n"),
+        "{view}"
+    );
+    assert!(base.join(".config/korgy/config.toml").is_file());
+
+    // Colors from the configuration; the flag overrides it.
+    ok(&base, &["config", "set", "color", "always"]);
+    assert!(ok(&elsewhere, &["get", "fo"]).contains('\x1b'));
+    assert!(!ok(&elsewhere, &["get", "fo", "--color", "never"]).contains('\x1b'));
+
+    // Errors are usage errors, with the valid choices.
+    let r = gy(&base, &base, &["config", "set", "editor", "vi"]);
+    assert_eq!(r.code, 2);
+    assert!(
+        r.stderr
+            .contains("use color, stale-after, current-root, roots.NAME"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(
+        gy(&base, &base, &["config", "set", "roots.x", "elsewhere"]).code,
+        2
+    );
+    // A broken file is reported, whatever the command.
+    fs::write(base.join(".config/korgy/config.toml"), "color = 3").unwrap();
+    let r = gy(&base, &base, &["version"]);
+    assert_eq!(r.code, 1);
+    assert!(r.stderr.contains("invalid configuration"), "{}", r.stderr);
 }
 
 #[test]
