@@ -8,8 +8,10 @@ use korgy::root::Root;
 use korgy::store::{Attr, Plan};
 
 use crate::cli::{Command, GetResource};
+use crate::config::Config;
 use crate::error::CliError;
 
+pub mod config;
 pub mod cp;
 pub mod describe;
 pub mod edit;
@@ -26,8 +28,12 @@ pub mod scan;
 pub struct Context {
     pub cwd: PathBuf,
     pub home: Option<PathBuf>,
-    /// `--root`, if given.
+    /// `--root`, else `KORGY_ROOT`, if given.
     pub root: Option<PathBuf>,
+    /// The configuration's current named root (`gy config use-root`).
+    pub named_root: Option<PathBuf>,
+    /// Where the user configuration lives (`gy config`).
+    pub config_path: Option<PathBuf>,
     /// The user's cache directory (DESIGN §6), if known.
     pub cache_home: Option<PathBuf>,
     /// Age after which answers from the cache come with a warning
@@ -38,8 +44,8 @@ pub struct Context {
     pub prompt: Option<fn(&str) -> std::io::Result<bool>>,
 }
 
-/// Default for [`Context::stale_after`], until the user configuration
-/// exists.
+/// Default for [`Context::stale_after`]: `KORGY_STALE_AFTER` and the
+/// configuration's `stale-after` override it.
 pub const STALE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Something the user should know, printed on stderr; the command still
@@ -68,14 +74,30 @@ pub struct Response {
 }
 
 impl Context {
-    pub fn from_env(root: Option<PathBuf>) -> Result<Self, CliError> {
+    /// The context from the process environment and the user
+    /// configuration (DESIGN §3: flag, then `KORGY_*`, then configuration,
+    /// then default).
+    pub fn from_env(
+        root: Option<PathBuf>,
+        config: &Config,
+        config_path: Option<PathBuf>,
+    ) -> Result<Self, CliError> {
         let home = std::env::var_os("HOME").map(PathBuf::from);
+        let stale_after = match std::env::var("KORGY_STALE_AFTER") {
+            Ok(s) => crate::config::parse_duration(&s).map_err(|message| CliError::Env {
+                name: "KORGY_STALE_AFTER",
+                message,
+            })?,
+            Err(_) => config.stale_after().unwrap_or(STALE_AFTER),
+        };
         Ok(Self {
             cwd: std::env::current_dir().map_err(CliError::CurrentDir)?,
             home: home.clone(),
-            root,
+            root: root.or_else(|| std::env::var_os("KORGY_ROOT").map(PathBuf::from)),
+            named_root: config.current_root_path().map(Path::to_path_buf),
+            config_path,
             cache_home: cache_home(home.as_deref()),
-            stale_after: STALE_AFTER,
+            stale_after,
             prompt: None,
         })
     }
@@ -125,9 +147,11 @@ impl Context {
     /// The root: `--root` if given, otherwise found from the current
     /// directory.
     pub fn root(&self) -> Result<Root, CliError> {
-        Ok(match &self.root {
-            Some(path) => Root::open(&self.cwd.join(path))?,
-            None => Root::discover(&self.cwd, self.home.as_deref())?,
+        // SPEC §1.1: --root and named roots override discovery.
+        Ok(match (&self.root, &self.named_root) {
+            (Some(path), _) => Root::open(&self.cwd.join(path))?,
+            (None, Some(path)) => Root::open(path)?,
+            (None, None) => Root::discover(&self.cwd, self.home.as_deref())?,
         })
     }
 }
@@ -141,6 +165,7 @@ pub enum Output {
     Ls(ls::Listing),
     Found(find::FindResult),
     Transferred(cp::Transferred),
+    Config(config::ConfigOutput),
     Folders(get::FolderList),
     Tags(get::TagList),
     Aliases(get::AliasList),
@@ -214,6 +239,7 @@ pub fn run(command: Command, ctx: &Context) -> Result<Response, CliError> {
                 warnings,
             })
         }
+        Command::Config { action } => config::run(ctx, action).map(plain),
         Command::Version => Ok(plain(Output::Version(env!("CARGO_PKG_VERSION")))),
     }
 }

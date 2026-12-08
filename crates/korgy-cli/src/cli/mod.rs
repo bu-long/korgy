@@ -13,9 +13,10 @@ pub struct Cli {
     pub root: Option<PathBuf>,
 
     /// When to use colors; `auto` follows NO_COLOR, CLICOLOR_FORCE and
-    /// whether the output is a terminal.
-    #[arg(long, global = true, value_enum, default_value_t = ColorChoice::Auto, value_name = "WHEN")]
-    pub color: ColorChoice,
+    /// whether the output is a terminal [default: KORGY_COLOR, the
+    /// configuration, else auto].
+    #[arg(long, global = true, value_enum, value_name = "WHEN")]
+    pub color: Option<ColorChoice>,
 
     #[command(subcommand)]
     pub command: Command,
@@ -71,8 +72,28 @@ pub enum Command {
         #[arg(long, requires = "prune")]
         yes: bool,
     },
+    /// View and change the user configuration; named roots.
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
     /// Print the version.
     Version,
+}
+
+/// `gy config` (SPEC §5.8), kubectl-style.
+#[derive(Debug, Subcommand)]
+pub enum ConfigAction {
+    /// Print the configuration file.
+    View,
+    /// Set color, stale-after, current-root or roots.NAME (a root's path).
+    Set { key: String, value: String },
+    /// Remove a setting or a named root.
+    Unset { key: String },
+    /// List the named roots.
+    GetRoots(ListArgs),
+    /// Use this named root when no --root is given.
+    UseRoot { name: String },
 }
 
 /// The resource a command acts on (SPEC §4).
@@ -309,7 +330,8 @@ pub struct ListArgs {
 }
 
 /// `--color` (SPEC §4.1, §7).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ColorChoice {
     Auto,
     Always,
