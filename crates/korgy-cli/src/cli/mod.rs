@@ -38,6 +38,9 @@ pub enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// Move or rename files and folders (GNU mv options); metadata follows.
+    #[command(disable_help_flag = true)]
+    Mv(MvArgs),
     /// Copy files and folders (GNU cp options); copies get new identifiers.
     #[command(disable_help_flag = true)]
     Cp(CpArgs),
@@ -120,6 +123,13 @@ pub struct TransferArgs {
     /// Print help.
     #[arg(long, action = clap::ArgAction::Help)]
     pub help: Option<bool>,
+}
+
+/// Arguments of `gy mv` (SPEC §5.7).
+#[derive(Debug, Args)]
+pub struct MvArgs {
+    #[command(flatten)]
+    pub common: TransferArgs,
 }
 
 /// Arguments of `gy cp` (SPEC §5.7).

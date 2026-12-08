@@ -14,6 +14,8 @@ use crate::error::CliError;
 #[derive(Debug)]
 pub struct Transferred {
     pub verbose: bool,
+    /// `gy mv`: copies across filesystems print as `copied`.
+    pub moving: bool,
     /// To show paths relative to it.
     pub cwd: PathBuf,
     pub actions: Vec<Action>,
@@ -35,11 +37,14 @@ pub fn run(ctx: &Context, args: &CpArgs) -> Result<(Transferred, Vec<Warning>), 
         force: common.force,
         update: common.update,
         backup: backup(common)?,
+        // A copy never carries markers or .korgy/ (SPEC §5.7).
+        exact: false,
     };
 
     let mut ask = asker(ctx);
     let mut out = Transferred {
         verbose: common.verbose,
+        moving: false,
         cwd: ctx.cwd.clone(),
         actions: Vec::new(),
         assigned: Vec::new(),

@@ -58,6 +58,9 @@ pub struct CopyOptions {
     /// `-u`: skip targets at least as new as their source.
     pub update: bool,
     pub backup: Option<Backup>,
+    /// Copy everything, markers and `.korgy/` included (for `gy mv`
+    /// across filesystems, where the copy replaces the original).
+    pub exact: bool,
 }
 
 /// One thing `cp` did, for `-v`.
@@ -72,6 +75,17 @@ pub enum Action {
     Skipped {
         to: PathBuf,
         reason: Skip,
+    },
+    /// `gy mv`: renamed in place.
+    Renamed {
+        from: PathBuf,
+        to: PathBuf,
+        backup: Option<PathBuf>,
+    },
+    /// `gy mv` across filesystems: the original removed after its copy
+    /// was verified.
+    Removed {
+        path: PathBuf,
     },
 }
 
@@ -181,7 +195,7 @@ impl Copier<'_> {
         for child in children {
             let name = child.file_name();
             // Korgy's own files: never copied (see the module doc).
-            if id::parse_marker(&name).is_some() || name == KORGY_DIR {
+            if !self.opts.exact && (id::parse_marker(&name).is_some() || name == KORGY_DIR) {
                 continue;
             }
             let child_meta = fs::symlink_metadata(child.path()).map_err(io_err(&child.path()))?;

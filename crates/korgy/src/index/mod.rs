@@ -534,6 +534,157 @@ fn first_match(
 }
 
 impl Index {
+    /// Records `gy mv` of the folder at root-relative `old` to `new`, in
+    /// the same root: the folder and everything below it change path.
+    /// A folder the target replaced (an empty directory) is dropped.
+    pub fn record_move(&mut self, old: &Path, new: &Path) -> Result<()> {
+        if self.last_scan()?.is_none() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        let rows = folder_rows(&tx)?;
+        // The replaced target, if any.
+        for (rowid, path) in &rows {
+            if path.starts_with(new) && !path.starts_with(old) {
+                tx.execute("DELETE FROM folder WHERE rowid = ?1", [rowid])?;
+            }
+        }
+        for (rowid, path) in &rows {
+            if let Ok(rest) = path.strip_prefix(old) {
+                let moved = new.join(rest);
+                tx.execute(
+                    "UPDATE folder SET path = ?1 WHERE rowid = ?2",
+                    params![path_to_bytes(&moved), rowid],
+                )?;
+            }
+        }
+        // The moved folder itself: new parent and name.
+        let parent: Option<i64> = match new.parent() {
+            Some(p) => tx
+                .query_row(
+                    "SELECT rowid FROM folder WHERE path = ?1",
+                    [path_to_bytes(p)],
+                    |row| row.get(0),
+                )
+                .optional()?,
+            None => None,
+        };
+        let name = new
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        tx.execute(
+            "UPDATE folder SET parent = ?1, name = ?2, name_slug = ?3 WHERE path = ?4",
+            params![parent, name, slug(&name), path_to_bytes(new)],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Records that the folder at root-relative `old` left this root
+    /// (`gy mv` to another root or out of every root). `moved_ids` are the
+    /// identifiers whose metadata left with it.
+    pub fn record_removal(&mut self, old: &Path, moved_ids: &[Id]) -> Result<()> {
+        if self.last_scan()?.is_none() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        for (rowid, path) in folder_rows(&tx)? {
+            if path.starts_with(old) {
+                tx.execute("DELETE FROM folder WHERE rowid = ?1", [rowid])?;
+            }
+        }
+        for id in moved_ids {
+            tx.execute("DELETE FROM attr WHERE id = ?1", [id.as_str()])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Records the folder at root-relative `new`, and everything below it,
+    /// arriving in this root (`gy mv` from elsewhere): folders as a scan
+    /// would see them, and the metadata of their identifiers.
+    pub fn record_import(&mut self, root: &Root, new: &Path) -> Result<()> {
+        if self.last_scan()?.is_none() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        let mut stack = vec![new.to_path_buf()];
+        while let Some(rel) = stack.pop() {
+            let abs = root.path().join(&rel);
+            let Ok(entries) = fs::read_dir(&abs) else {
+                continue;
+            };
+            let mut markers = Vec::new();
+            for e in entries.filter_map(|e| e.ok()) {
+                let name = e.file_name();
+                match crate::id::parse_marker(&name) {
+                    Some(Ok(id)) => markers.push(id),
+                    Some(Err(_)) => {}
+                    None => {
+                        let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+                        if is_dir
+                            && name != crate::root::KORGY_DIR
+                            && !e.path().join(crate::root::KORGY_DIR).is_dir()
+                        {
+                            stack.push(rel.join(&name));
+                        }
+                    }
+                }
+            }
+            let parent: Option<i64> = match rel.parent() {
+                Some(p) => tx
+                    .query_row(
+                        "SELECT rowid FROM folder WHERE path = ?1",
+                        [path_to_bytes(p)],
+                        |row| row.get(0),
+                    )
+                    .optional()?,
+                None => None,
+            };
+            let name = rel
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let mtime = fs::metadata(&abs)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .and_then(|d| i64::try_from(d.as_secs()).ok())
+                .unwrap_or(0);
+            let id = match markers.as_slice() {
+                [id] => Some(id),
+                _ => None,
+            };
+            tx.execute(
+                "INSERT OR REPLACE INTO folder (path, parent, name, name_slug, mtime, id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    path_to_bytes(&rel),
+                    parent,
+                    name,
+                    slug(&name),
+                    mtime,
+                    id.map(Id::as_str)
+                ],
+            )?;
+            if let Some(id) = id {
+                let meta = store::read_metadata(root, id)?;
+                let attrs = meta
+                    .aliases
+                    .iter()
+                    .map(|n| (AttrKind::Alias, n))
+                    .chain(meta.tags.iter().map(|n| (AttrKind::Tag, n)));
+                for (kind, n) in attrs {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO attr (id, kind, value, slug) VALUES (?1, ?2, ?3, ?4)",
+                        params![id.as_str(), kind_str(kind), n.as_str(), slug(n.as_str())],
+                    )?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Forgets the metadata of `id` after `gy scan --prune` removed it.
     pub fn forget(&mut self, id: &Id) -> Result<()> {
         self.conn
@@ -863,6 +1014,20 @@ impl Report {
         }
         report
     }
+}
+
+/// Every folder row: rowid and root-relative path.
+fn folder_rows(tx: &Transaction<'_>) -> Result<Vec<(i64, PathBuf)>> {
+    let mut stmt = tx.prepare("SELECT rowid, path FROM folder")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (rowid, path) = row?;
+        out.push((rowid, bytes_to_path(path)));
+    }
+    Ok(out)
 }
 
 fn kind_str(kind: AttrKind) -> &'static str {

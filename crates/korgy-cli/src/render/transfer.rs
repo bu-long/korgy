@@ -15,12 +15,22 @@ pub fn render(out: &mut impl Write, t: &Transferred) -> io::Result<()> {
     for a in &t.actions {
         match a {
             Action::Copied { from, to, backup } => {
-                write!(out, "'{}' -> '{}'", shown(from), shown(to))?;
+                // GNU mv -v across filesystems: "copied", then "removed".
+                let verb = if t.moving { "copied " } else { "" };
+                write!(out, "{verb}'{}' -> '{}'", shown(from), shown(to))?;
                 if let Some(b) = backup {
                     write!(out, " (backup: '{}')", shown(b))?;
                 }
                 writeln!(out)?;
             }
+            Action::Renamed { from, to, backup } => {
+                write!(out, "renamed '{}' -> '{}'", shown(from), shown(to))?;
+                if let Some(b) = backup {
+                    write!(out, " (backup: '{}')", shown(b))?;
+                }
+                writeln!(out)?;
+            }
+            Action::Removed { path } => writeln!(out, "removed '{}'", shown(path))?,
             Action::Skipped { to, reason } => {
                 let why = match reason {
                     Skip::Exists => "exists",
