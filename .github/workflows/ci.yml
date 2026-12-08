@@ -1,0 +1,60 @@
+# CI (SPEC §8): formatting, lints and tests on macOS and Linux, with
+# stable Rust and the MSRV (DESIGN §13), plus dependency checks
+# (licenses, sources, RustSec advisories).
+#
+# Third-party actions are pinned to a commit (the release noted beside
+# it), so a moved tag cannot change what runs here.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Rust ${{ matrix.rust }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        # Keep the MSRV in step with rust-version in Cargo.toml.
+        rust: [stable, "1.98"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: ${{ matrix.rust }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Formatting and lints change with the toolchain: check them on
+      # stable only, as CLAUDE.md does before every commit.
+      - name: Format
+        if: matrix.rust == 'stable'
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        if: matrix.rust == 'stable'
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --all --locked
+
+  deny:
+    name: Dependencies (cargo deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2
+        with:
+          command: check
