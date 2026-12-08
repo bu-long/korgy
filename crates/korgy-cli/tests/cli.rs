@@ -37,6 +37,7 @@ fn gy(cwd: &Path, home: &Path, args: &[&str]) -> Run {
         .env_remove("KORGY_ROOT")
         .env_remove("KORGY_COLOR")
         .env_remove("KORGY_STALE_AFTER")
+        .env_remove("COMPLETE")
         .output()
         .unwrap();
     Run {
@@ -956,6 +957,53 @@ fn config_and_named_roots() {
     let r = gy(&base, &base, &["version"]);
     assert_eq!(r.code, 1);
     assert!(r.stderr.contains("invalid configuration"), "{}", r.stderr);
+}
+
+#[test]
+fn completion() {
+    let (_t, base) = tmp(&["r/Clients/ACME", "r/Clients/Équipe"]);
+    let root = base.join("r");
+    for args in [
+        &["init"][..],
+        &["alias", "fo", "Clients/ACME", "acme"],
+        &["alias", "fo", "Clients/Équipe", "équipe"],
+        &["scan"],
+    ] {
+        assert_eq!(gy(&root, &base, args).code, 0, "{args:?}");
+    }
+    // What the shell does on TAB (fish protocol: one candidate per line,
+    // help after a tab).
+    let complete = |words: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_gy"))
+            .env("COMPLETE", "fish")
+            .env("HOME", &base)
+            .env_remove("XDG_CACHE_HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("KORGY_ROOT")
+            .current_dir(&root)
+            .arg("--")
+            .args(words)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert!(complete(&["gy", "des"]).starts_with("describe\t"));
+    assert_eq!(
+        complete(&["gy", "tag", "fo", "@"]),
+        "@acme\tClients/ACME\n@équipe\tClients/Équipe\n"
+    );
+    assert_eq!(
+        complete(&["gy", "describe", "fo", "@EQ"]),
+        "@équipe\tClients/Équipe\n"
+    );
+    assert!(complete(&["gy", "ls", "Cl"]).starts_with("Clients/"));
+
+    // The scripts the user sources.
+    for shell in ["bash", "zsh", "fish"] {
+        let r = gy(&root, &base, &["completion", shell]);
+        assert_eq!(r.code, 0);
+        assert!(r.stdout.contains("COMPLETE="), "{shell}: {}", r.stdout);
+    }
 }
 
 #[test]
