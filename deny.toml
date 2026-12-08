@@ -1,0 +1,23 @@
+# cargo-deny configuration (DESIGN §13): dependencies must use licenses
+# compatible with BSD-2-Clause, come from crates.io, and have no known
+# vulnerability or unsoundness (RustSec).
+
+[advisories]
+ignore = []
+
+[licenses]
+# Permissive licenses only. Where a crate offers a choice ("MIT OR …"),
+# one allowed option is enough.
+allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "Unicode-3.0", "Zlib"]
+confidence-threshold = 0.9
+
+[bans]
+# Two versions of one crate are reported, not refused.
+multiple-versions = "warn"
+wildcards = "deny"
+# Our own crates depend on each other by path.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
