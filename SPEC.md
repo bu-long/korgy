@@ -1,6 +1,6 @@
 # Korgy — specification (requirements)
 
-> Draft v0.9. Project **Korgy**, repository `korgy`, command `gy`.
+> Draft v1.0. Project **Korgy**, repository `korgy`, command `gy`.
 > This document states *what* `gy` does. Architecture and implementation
 > choices belong to a separate design document.
 
@@ -24,9 +24,11 @@ by walking up from the current directory to the nearest ancestor containing
 configuration override discovery, so `gy` also works from outside the tree.
 `gy init [PATH]` creates `.korgy/`.
 
-`.korgy/` holds settings shared by everyone using the root (e.g. naming rules)
-and is synchronized like any other folder. It **never** holds the local cache
-(§6), which lives in the user's cache directory.
+The root folder is itself managed (§3.1): it carries its own identifier, the
+**root identifier**, and is its own parent. `.korgy/` holds settings shared by
+everyone using the root (`.korgy/config.toml`) and the log of corrections made
+by `gy scan` (`.korgy/log/`); it is synchronized like any other folder. It
+**never** holds the local cache (§6), which lives in the user's cache directory.
 
 Non-goals (v1): synchronization, network access, cloud-provider features
 (sharing, versions, trash), anything about individual files (not yet
@@ -38,70 +40,97 @@ macOS and Linux. Single binary, no runtime dependencies.
 
 ## 3. Metadata conventions
 
-### 3.1 Identity marker
+### 3.1 Markers
 
-The only Korgy file inside a user folder is its **identity marker**:
+A **managed folder** carries its metadata itself, as empty hidden files whose
+**names** hold the values:
 
 | Marker | Meaning | Example |
 |---|---|---|
-| `.=<id>` | The folder's stable identifier. | `Clients/ACME/.=k3f9x2m7q8ab` |
+| `.=<id>` | The folder's stable identifier. | `.=k3f9x2m7q8ab` |
+| `..=<id>` | The identifier of its parent: its nearest managed ancestor. | `..=0uqbvw76n5mf` |
+| `.@<alias>` | The folder is also known as `<alias>`. | `.@acme` |
+| `.#<tag>` | The folder carries tag `<tag>`. | `.#client` |
 
-- Identifiers let metadata refer to a folder independently of its path, so
-  renames and moves done outside `gy` do not break references.
+```
+kdrive/                   # the root
+  .korgy/                 # shared settings, log
+  .=0uqbvw76n5mf          # the root identifier
+  ..=0uqbvw76n5mf         # the root is its own parent
+  Clients/                # not managed: no marker
+    ACME/
+      .=k3f9x2m7q8ab
+      ..=0uqbvw76n5mf     # nearest managed ancestor: the root
+      .@acme
+      .#client
+      2026/
+        .=p2x8q5n1m4ab
+        ..=k3f9x2m7q8ab   # nearest managed ancestor: ACME
+        .#archived
+```
+
+Identifiers:
+- Identifiers let references and the cache follow a folder independently of
+  its path, so renames and moves done outside `gy` do not break them.
 - Format: 12 characters from `0-9a-z` (≈ 62 bits). Lower case only, because
-  macOS and Windows filesystems are case-insensitive and identifiers are used
-  as directory names under `.korgy/`.
-- `gy` assigns an identifier to a folder when it first stores metadata about it
-  (not to every folder).
-- At most one `.=` marker per folder; several is an error reported by `gy scan`.
-- The marker file is empty; `gy` preserves any content it finds.
-- **Duplicates** — the same identifier in two folders, typically after a copy
-  made outside `gy` — are detected by `gy scan`, never resolved silently: `gy`
-  asks which folder keeps the identifier (or follows `--keep <REF>`) and
-  assigns a new one to the other, copying the metadata or not (`--copy-meta`).
-- An identifier whose folder has disappeared leaves its metadata **orphaned**;
-  `gy scan` reports it and `gy scan --prune` removes it after confirmation.
+  macOS and Windows filesystems are case-insensitive.
+- A folder is **managed** when it has a `.=` marker. `gy` makes a folder managed
+  when it first stores metadata about it (not every folder), writing `.=` and
+  `..=`; `gy init` makes the root managed.
+- At most one `.=` and one `..=` per managed folder; several is an error
+  reported by `gy scan`.
+- `..=` names the **nearest managed ancestor**; unmanaged folders in between do
+  not count. Moving a folder changes only its own `..=`: its children's parent
+  keeps its identifier. `..=` is what lets `gy` tell a copy from a move made
+  outside it, on any machine, without the cache (§3.2).
 
-### 3.2 Metadata store
-
-Metadata lives under the root's `.korgy/` directory, **one directory per
-folder identifier**, holding one attribute file per value:
-
-```
-.korgy/
-  byid/
-    k3f9x2m7q8ab/
-      @acme          # alias
-      #client        # tag
-      #archived      # tag
-  log/               # deletions made by `gy scan --prune` (§5.6)
-    20261204T101500Z-0uqbvw76n5mf.json
-```
-
-| Attribute file | Meaning |
-|---|---|
-| `@<alias>` | The folder is also known as `<alias>`. |
-| `#<tag>` | The folder carries tag `<tag>`. |
-
-Rules:
+Attributes:
 - One file per value, so concurrent edits from several machines or people
   touch different files and sync without conflicts.
-- Attribute files are **empty** in v1; their content is reserved for future
-  use and must be preserved.
-- Alias and tag identity is their **slug** (§3.3): `#Client`, `#client` and
-  `#CLIENT` are the same tag; `@Équipe Rouge` and `@equipe-rouge` are the same
-  alias. `gy` writes **tags in lower case** (`gy tag folder x Client` creates
-  `#client`) and aliases as the user typed them. Tags are always shown in
-  lower case, including tag files created by hand with capitals.
+- Alias and tag identity is their **slug** (§3.3): `.#Client`, `.#client` and
+  `.#CLIENT` are the same tag; `.@Équipe Rouge` and `.@equipe-rouge` are the
+  same alias. `gy` writes **tags in lower case** (`gy tag folder x Client`
+  creates `.#client`) and aliases as the user typed them. Tags are always shown
+  in lower case, including tag files created by hand with capitals.
 - Allowed names: non-empty; no `/`, NUL or control characters; no leading or
   trailing whitespace. `gy` refuses `:` and the characters forbidden on
   Windows (`\ * ? " < > |`) so the tree stays portable.
 - Aliases should be unique (by slug) within a root; `gy` detects and reports
   duplicates (§5.5) and never picks one silently.
-- Attribute files created by hand are valid
-  (`touch '.korgy/byid/k3f9x2m7q8ab/#client'` — note the quotes: an unquoted
-  word starting with `#` is a shell comment).
-- `gy` never writes outside `.korgy/` except to create or remove `.=` markers.
+- Markers created by hand are valid (`touch '.#client'` — note the quotes: an
+  unquoted word starting with `#` is a shell comment).
+
+All markers:
+- Markers are **empty**: their value is in their name, so `gy` creates,
+  renames or removes them and **never writes content** into them. Content found
+  in a marker is reserved for future use and preserved.
+- In user folders, `gy` writes only these markers (and the data `gy cp` and
+  `gy mv` are asked to copy or move).
+
+### 3.2 Moves, copies and duplicates
+
+- **Moves keep identity:** the markers travel with the folder, whatever moves
+  it (Finder, a sync tool, `gy mv`). After a move made outside `gy`, the
+  folder's `..=` may name its old parent; `gy scan` corrects it (§5.6).
+- **Copies made outside `gy`** (Finder, `cp -R`, a sync tool) carry the same
+  markers: the copied folder and every managed folder inside it now share
+  their identifiers with the originals (**duplicates**), and the aliases are
+  duplicated too.
+- **Telling the copy from the original:** the original is the folder whose
+  `..=` names its actual nearest managed ancestor and, when the local cache
+  knows the identifier, the one at the path it last recorded; the other is the
+  copy. When these disagree or cannot decide, the user designates the
+  original.
+- **Resolving a duplicate** gives the copy a new identifier, and so does every
+  managed folder inside it, each `..=` naming its new parent; the copy keeps
+  its tags and loses its aliases, which would no longer be unique *(proposal:
+  as `gy cp`)*.
+- **Never silently:** `gy scan` reports duplicates and which folder looks like
+  the copy; `gy scan --resolve` resolves them after confirmation (§5.6). A
+  move delivered by a sync tool can look like a copy for a moment (the new
+  location arrives before the old one is deleted), so `--resolve` acts only on
+  duplicates already present at the previous scan. Each resolution is recorded
+  in `.korgy/log/`.
 
 ### 3.3 Slugs
 
@@ -201,16 +230,20 @@ flags duplicates. `-o` applies.
 ### 5.6 `gy scan`
 Compares the filesystem with the local cache (§6) and updates the cache.
 Reports changes made outside Korgy:
-- **moved or renamed** folders (a known identifier found at a new path);
-- **deleted** folders (a known identifier no longer found → orphaned metadata);
-- **copied** folders (duplicate identifiers, §3.1);
-- **new** or removed attribute files in `.korgy/byid/`, alias conflicts.
+- **moved or renamed** folders (a known identifier found at a new path, or a
+  `..=` that no longer names the folder's nearest managed ancestor);
+- **deleted** folders (a known identifier no longer found);
+- **copied** folders (duplicate identifiers, §3.2), with the folder that looks
+  like the copy;
+- **new** or removed markers, alias conflicts, marker problems (several `.=`
+  or `..=`, invalid identifiers).
 
+`gy scan` corrects the `..=` of a folder moved outside `gy` when its identifier
+is not duplicated (a rename of that marker, reported) *(proposal)*.
 `--full` rebuilds the cache from scratch (no change report);
-`--prune` deletes orphaned metadata (the whole `.korgy/byid/<id>/` directory
-of each identifier no folder carries) after confirmation (`--yes` skips it,
-and is required without a terminal), and records each deletion in
-`.korgy/log/`, one file per entry.
+`--resolve` resolves duplicates (§3.2) after confirmation (`--yes` skips it,
+and is required without a terminal), only those already present at the
+previous scan; `--keep <REF>` designates the original when `gy` cannot decide.
 
 ### 5.7 File-system commands: `gy ls`, `gy cp`, `gy mv`, `gy find`
 
@@ -237,18 +270,20 @@ Korgy: `--tag TAG` (filter), `--show-meta` (alias and tag columns; implied by
 #### `gy cp [OPTION]... SOURCE... DEST`
 GNU options: `-r`/`-R`, `-a`, `-p`/`--preserve`, `-i`, `-n`, `-f`, `-u`,
 `-v`, `-t DIR`, `-T`, `--backup[=CONTROL]`, `-b`, `-S SUFFIX`.
-Korgy behavior: a copied folder gets a **new identifier**; its tags are
-copied, its aliases are **not** (they would no longer be unique).
-`--no-meta` copies no metadata; `--copy-aliases` copies aliases with a suffix
-or fails on conflict.
+Korgy behavior: a copied managed folder gets a **new identifier**, and so does
+every managed folder inside it, each `..=` naming its new parent; tags are
+copied, aliases are **not** (they would no longer be unique).
+`--no-meta` copies no markers at all; `--copy-aliases` copies aliases with a
+suffix or fails on conflict.
 
 #### `gy mv [OPTION]... SOURCE... DEST`
 GNU options: `-i`, `-n`, `-f`, `-u`, `-v`, `-t DIR`, `-T`,
 `--backup[=CONTROL]`, `-b`, `-S SUFFIX`.
-Korgy behavior: within a root, the identifier moves with the folder, so
-metadata is unaffected. Across roots, `gy mv` moves the metadata into the
-destination root's `.korgy/` (checking alias conflicts there). Moving a folder
-out of every root warns that its metadata stays behind, orphaned.
+Korgy behavior: the markers move with the folder, so metadata is unaffected;
+`gy mv` renames the folder's `..=` to name its new nearest managed ancestor.
+Across roots, aliases are checked against the destination root first (a
+conflict refuses the move). Moved out of every root, the folder keeps its
+markers, so its metadata comes back if it returns to a root.
 
 #### `gy find [STARTING-POINT]... [EXPRESSION]`
 GNU tests and actions: `-name`, `-iname`, `-path`, `-ipath`, `-regex`,
@@ -314,6 +349,11 @@ tables, `-o`); `gy find` is the precise, scriptable tool.
   Selecting descendants is the job of display and action commands.
 - Short resource name for folders: `fo`.
 - No shell integration (no `gy cd`).
+- Metadata lives in the managed folders (§3.1), not under `.korgy/`: it
+  travels with every move and copy, whatever tool makes it (owner's decision,
+  2026-12-14).
+- The local cache is the only index; no `by-id`/`by-tag` views (owner's
+  decision, 2026-12-14).
 
 ## 10. Open questions
 
