@@ -3,18 +3,24 @@
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 
 use cli::ColorChoice;
 use error::CliError;
 
 mod cli;
 mod cmd;
+mod complete;
 mod config;
 mod error;
 mod render;
 
 fn main() -> ExitCode {
+    // When the shell asks for completions (COMPLETE=<shell>, set by the
+    // code `gy completion` prints), answer and exit.
+    clap_complete::CompleteEnv::with_factory(cli::Cli::command)
+        .var(cmd::completion::VAR)
+        .complete();
     let cli = cli::Cli::parse();
     let env = |name: &str| std::env::var(name).ok();
 

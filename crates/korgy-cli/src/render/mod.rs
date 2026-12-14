@@ -67,6 +67,7 @@ pub fn output(out: &mut impl Write, result: &Output, opts: &Options) -> io::Resu
         Output::Found(f) => find::render(out, f, opts),
         Output::Transferred(t) => transfer::render(out, t),
         Output::Config(c) => config::render(out, c, opts),
+        Output::Completion(script) => out.write_all(script.as_bytes()),
         Output::Folders(list) => folders::render(out, list, opts),
         Output::Tags(list) => lists::tags(out, list, opts),
         Output::Aliases(list) => lists::aliases(out, list, opts),

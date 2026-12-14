@@ -11,6 +11,7 @@ use crate::cli::{Command, GetResource};
 use crate::config::Config;
 use crate::error::CliError;
 
+pub mod completion;
 pub mod config;
 pub mod cp;
 pub mod describe;
@@ -166,6 +167,8 @@ pub enum Output {
     Found(find::FindResult),
     Transferred(cp::Transferred),
     Config(config::ConfigOutput),
+    /// Shell code, printed as is.
+    Completion(String),
     Folders(get::FolderList),
     Tags(get::TagList),
     Aliases(get::AliasList),
@@ -238,6 +241,9 @@ pub fn run(command: Command, ctx: &Context) -> Result<Response, CliError> {
                 output: Output::Scan(Box::new(s)),
                 warnings,
             })
+        }
+        Command::Completion { shell } => {
+            completion::run(shell).map(|s| plain(Output::Completion(s)))
         }
         Command::Config { action } => config::run(ctx, action).map(plain),
         Command::Version => Ok(plain(Output::Version(env!("CARGO_PKG_VERSION")))),

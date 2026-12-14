@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
+use clap_complete::engine::ArgValueCompleter;
 
 /// Search and organize folders with stable IDs, aliases and tags.
 #[derive(Debug, Parser)]
@@ -72,6 +73,9 @@ pub enum Command {
         #[arg(long, requires = "prune")]
         yes: bool,
     },
+    /// Print the shell code that enables completion:
+    /// `source <(gy completion zsh)`, `gy completion fish | source`.
+    Completion { shell: Shell },
     /// View and change the user configuration; named roots.
     Config {
         #[command(subcommand)]
@@ -93,7 +97,10 @@ pub enum ConfigAction {
     /// List the named roots.
     GetRoots(ListArgs),
     /// Use this named root when no --root is given.
-    UseRoot { name: String },
+    UseRoot {
+        #[arg(add = ArgValueCompleter::new(crate::complete::root_name))]
+        name: String,
+    },
 }
 
 /// The resource a command acts on (SPEC §4).
@@ -107,7 +114,7 @@ pub enum FolderResource {
 #[derive(Debug, Args)]
 pub struct TransferArgs {
     /// SOURCE... DEST, or SOURCE... with -t (paths or @alias).
-    #[arg(value_name = "SOURCE... DEST", required = true)]
+    #[arg(value_name = "SOURCE... DEST", required = true, add = ArgValueCompleter::new(crate::complete::path_ref))]
     pub paths: Vec<PathBuf>,
     /// Ask before overwriting.
     #[arg(short = 'i', long, overrides_with_all = ["no_clobber", "force"])]
@@ -126,7 +133,7 @@ pub struct TransferArgs {
     #[arg(short = 'v', long)]
     pub verbose: bool,
     /// Copy or move every SOURCE into DIRECTORY.
-    #[arg(short = 't', long, value_name = "DIRECTORY")]
+    #[arg(short = 't', long, value_name = "DIRECTORY", add = ArgValueCompleter::new(crate::complete::path_ref))]
     pub target_directory: Option<PathBuf>,
     /// Treat DEST as a normal file, even if it is a directory.
     #[arg(short = 'T', long, conflicts_with = "target_directory")]
@@ -218,7 +225,7 @@ pub enum TimeStyle {
 #[derive(Debug, Args)]
 pub struct LsArgs {
     /// Folders or files to list: paths, or @alias; default `.`.
-    #[arg(value_name = "REF")]
+    #[arg(value_name = "REF", add = ArgValueCompleter::new(crate::complete::path_ref))]
     pub refs: Vec<PathBuf>,
 
     /// Do not ignore entries starting with `.`.
@@ -294,7 +301,7 @@ pub struct DescribeArgs {
     /// Resource type: folder (also folders, fo).
     pub resource: FolderResource,
     /// The folder: a path, or @alias.
-    #[arg(value_name = "REF")]
+    #[arg(value_name = "REF", add = ArgValueCompleter::new(crate::complete::folder_ref))]
     pub reference: PathBuf,
     /// Count entries whose name starts with `.` too, as `ls -a`.
     #[arg(short = 'a', long)]
@@ -327,6 +334,14 @@ pub struct ListArgs {
     /// Omit the table header.
     #[arg(long)]
     pub no_headers: bool,
+}
+
+/// Shells `gy completion` supports (SPEC §5.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Shell {
+    Bash,
+    Zsh,
+    Fish,
 }
 
 /// `--color` (SPEC §4.1, §7).
@@ -403,7 +418,7 @@ pub struct GetArgs {
     #[arg(short = 't', long = "tag", value_name = "TAG")]
     pub tags: Vec<String>,
     /// Only folders inside this one (a path or @alias).
-    #[arg(long, value_name = "REF")]
+    #[arg(long, value_name = "REF", add = ArgValueCompleter::new(crate::complete::folder_ref))]
     pub under: Option<PathBuf>,
     /// Maximum depth below the root, or below --under.
     #[arg(long, value_name = "N")]
@@ -423,7 +438,7 @@ pub struct EditArgs {
     pub resource: FolderResource,
 
     /// The folder: a path, relative to the current directory or the root.
-    #[arg(value_name = "REF")]
+    #[arg(value_name = "REF", add = ArgValueCompleter::new(crate::complete::folder_ref))]
     pub reference: PathBuf,
 
     /// Names to add; a trailing `-` removes one (`archived-`).
