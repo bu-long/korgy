@@ -8,9 +8,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use korgy::id::{self, Id};
+use korgy::id::Id;
+use korgy::name::Name;
 use korgy::root::{KORGY_DIR, Root};
-use korgy::store::{self, Metadata};
+use korgy::slug::slug;
+use korgy::store;
 
 use super::{Context, Warning, edit, relative};
 use crate::cli::{DescribeArgs, OutputFormat};
@@ -42,9 +44,8 @@ pub struct Described {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conflict {
     pub alias: String,
-    /// The other folders: identifier, and root-relative path if the cache
-    /// knows it.
-    pub others: Vec<(Id, Option<PathBuf>)>,
+    /// The other folders: identifier (if managed) and root-relative path.
+    pub others: Vec<(Option<Id>, PathBuf)>,
 }
 
 pub fn run(ctx: &Context, args: &DescribeArgs) -> Result<(Described, Vec<Warning>), CliError> {
@@ -81,21 +82,35 @@ pub fn run(ctx: &Context, args: &DescribeArgs) -> Result<(Described, Vec<Warning
         }
         Err(e) => return Err(e.into()),
     };
-    let metadata = match &id {
-        Some(id) => store::read_metadata(&root, id)?,
-        None => Metadata::default(),
-    };
-    for f in &metadata.ignored {
+    let markers = store::read_markers(&absolute)?;
+    for f in &markers.ignored {
         problems.push(format!(
-            "unexpected entry in its metadata directory: {}",
+            "invalid alias or tag marker: {}",
             f.to_string_lossy()
         ));
     }
+    if markers.parents.len() > 1 {
+        problems.push("several ..= parent markers".to_owned());
+    }
+    // A managed folder's ..= should name its nearest managed ancestor
+    // (the root names itself).
+    if let (Some(_), Some(named)) = (&id, markers.parent()) {
+        let expected = if absolute == root.path() {
+            id.clone()
+        } else {
+            store::nearest_managed_ancestor(&root, &absolute)?
+        };
+        if let Some(expected) = expected
+            && &expected != named
+        {
+            problems.push(format!(
+                "its ..= names {named}, but its nearest managed ancestor is {expected} \
+                 (moved outside gy; `gy scan` corrects it)"
+            ));
+        }
+    }
 
-    let conflicts = match &id {
-        Some(id) => conflicts(ctx, &root, id, &metadata)?,
-        None => Vec::new(),
-    };
+    let conflicts = conflicts(&root, &absolute, &markers.aliases)?;
     let (folders, files) = count(&absolute, path.as_os_str().is_empty(), args.all);
 
     Ok((
@@ -104,8 +119,8 @@ pub fn run(ctx: &Context, args: &DescribeArgs) -> Result<(Described, Vec<Warning
             path,
             absolute,
             id,
-            aliases: metadata.aliases.iter().map(ToString::to_string).collect(),
-            tags: metadata
+            aliases: markers.aliases.iter().map(ToString::to_string).collect(),
+            tags: markers
                 .tags
                 .iter()
                 .map(|t| t.as_str().to_lowercase())
@@ -126,46 +141,31 @@ pub fn run(ctx: &Context, args: &DescribeArgs) -> Result<(Described, Vec<Warning
     ))
 }
 
-/// The folder's aliases that other identifiers also have, read from
-/// `.korgy/byid/`. Paths come from the cache when it has been filled.
-fn conflicts(
-    ctx: &Context,
-    root: &Root,
-    id: &Id,
-    metadata: &Metadata,
-) -> Result<Vec<Conflict>, CliError> {
-    let mut found = Vec::new();
-    for alias in &metadata.aliases {
-        let mut owners = store::alias_owners(root, alias)?;
-        owners.retain(|o| o != id);
-        if !owners.is_empty() {
-            found.push((alias.to_string(), owners));
-        }
-    }
-    if found.is_empty() {
+/// The folder's aliases that other folders also have, read from the tree
+/// itself (aliases live in the folders), in one walk.
+fn conflicts(root: &Root, folder: &Path, aliases: &[Name]) -> Result<Vec<Conflict>, CliError> {
+    if aliases.is_empty() {
         return Ok(Vec::new());
     }
-    // Paths are a convenience: without a usable cache, identifiers only.
-    let index = ctx
-        .index(root)
-        .ok()
-        .filter(|i| i.last_scan().ok().flatten().is_some());
-    Ok(found
-        .into_iter()
-        .map(|(alias, owners)| Conflict {
-            alias,
-            others: owners
-                .into_iter()
-                .map(|o| {
-                    let path = index
-                        .as_ref()
-                        .and_then(|i| i.paths_of(&o).ok())
-                        .and_then(|p| p.into_iter().next());
-                    (o, path)
-                })
-                .collect(),
-        })
-        .collect())
+    let snap = korgy::index::walk(root)?;
+    let mut found = Vec::new();
+    for alias in aliases {
+        let wanted = slug(alias.as_str());
+        let others: Vec<(Option<Id>, PathBuf)> = snap
+            .folders
+            .iter()
+            .filter(|f| root.path().join(&f.path) != folder)
+            .filter(|f| f.markers.aliases.iter().any(|a| slug(a.as_str()) == wanted))
+            .map(|f| (f.markers.id().cloned(), f.path.clone()))
+            .collect();
+        if !others.is_empty() {
+            found.push(Conflict {
+                alias: alias.to_string(),
+                others,
+            });
+        }
+    }
+    Ok(found)
 }
 
 /// Direct sub-folders and other entries of `dir`. As `ls` does, names
@@ -179,7 +179,9 @@ fn count(dir: &Path, is_root: bool, all: bool) -> (usize, usize) {
     let (mut folders, mut files) = (0, 0);
     for entry in entries.filter_map(Result::ok) {
         let name = entry.file_name();
-        if id::parse_marker(&name).is_some() || (is_root && name == KORGY_DIR) {
+        let is_marker = entry.file_type().is_ok_and(|t| t.is_file())
+            && store::parse_marker_name(&name).is_some();
+        if is_marker || (is_root && name == KORGY_DIR) {
             continue;
         }
         if !all && name.as_encoded_bytes().starts_with(b".") {
@@ -329,25 +331,16 @@ mod tests {
         let fx = fixture(&["a", "b"]);
         fx.tag("a", &[attr(Attr::alias, "acme")]);
         let b = fx.tag("b", &[attr(Attr::tag, "t")]);
-        fs::write(fx.root.meta_dir(&b).join("@ACME"), "").unwrap();
-
-        // Without a filled cache: identifiers only.
+        fs::write(fx.root.path().join("b/.@ACME"), "").unwrap();
+        // Read from the folders: no cache needed.
         let d = fx.describe("a").unwrap();
         assert_eq!(
             d.conflicts,
             [Conflict {
                 alias: "acme".into(),
-                others: vec![(b.clone(), None)],
+                others: vec![(Some(b), PathBuf::from("b"))],
             }]
         );
-        // With one: paths too.
-        fx.ctx
-            .index(&fx.root)
-            .unwrap()
-            .scan(&fx.root, true)
-            .unwrap();
-        let d = fx.describe("a").unwrap();
-        assert_eq!(d.conflicts[0].others, [(b, Some(PathBuf::from("b")))]);
     }
 
     #[test]
@@ -366,14 +359,20 @@ mod tests {
     }
 
     #[test]
-    fn unknown_metadata_entries_are_problems() {
-        let fx = fixture(&["a"]);
-        let id = fx.tag("a", &[attr(Attr::tag, "x")]);
-        fs::write(fx.root.meta_dir(&id).join("README"), "").unwrap();
+    fn marker_problems_are_described() {
+        let fx = fixture(&["a", "b"]);
+        fx.tag("a", &[attr(Attr::tag, "x")]);
+        fs::write(fx.root.path().join("a/.#"), "").unwrap();
         let d = fx.describe("a").unwrap();
-        assert_eq!(
-            d.problems,
-            ["unexpected entry in its metadata directory: README"]
+        assert_eq!(d.problems.len(), 1, "{:?}", d.problems);
+        // A stale ..=: b becomes managed, then a moves into it by hand.
+        let b = fx.tag("b", &[attr(Attr::tag, "y")]);
+        fs::rename(fx.root.path().join("a"), fx.root.path().join("b/a")).unwrap();
+        let d = fx.describe("b/a").unwrap();
+        assert!(
+            d.problems.iter().any(|p| p.contains(b.as_str())),
+            "{:?}",
+            d.problems
         );
     }
 

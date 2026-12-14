@@ -63,11 +63,8 @@ pub fn tags(out: &mut impl Write, list: &TagList, opts: &Options) -> io::Result<
 }
 
 pub fn aliases(out: &mut impl Write, list: &AliasList, opts: &Options) -> io::Result<()> {
-    let status = |duplicate: bool, path: Option<&std::path::PathBuf>| match (duplicate, path) {
-        (_, None) => "orphaned",
-        (true, _) => "duplicate",
-        (false, _) => "ok",
-    };
+    // Metadata lives in the folders: an alias always has its folder.
+    let status = |duplicate: bool| if duplicate { "duplicate" } else { "ok" };
     match list.format {
         OutputFormat::Name => {
             for a in &list.rows {
@@ -82,9 +79,9 @@ pub fn aliases(out: &mut impl Write, list: &AliasList, opts: &Options) -> io::Re
                 .map(|a| AliasDoc {
                     name: &a.name,
                     slug: &a.slug,
-                    id: a.id.as_str(),
-                    path: a.path.as_ref().map(|p| p.to_string_lossy().into_owned()),
-                    status: status(a.duplicate, a.path.as_ref()),
+                    id: a.id.as_ref().map(|id| id.as_str()),
+                    path: a.path.to_string_lossy().into_owned(),
+                    status: status(a.duplicate),
                 })
                 .collect();
             structured(out, list.format, "AliasList", items, opts)
@@ -99,14 +96,10 @@ pub fn aliases(out: &mut impl Write, list: &AliasList, opts: &Options) -> io::Re
                 .rows
                 .iter()
                 .map(|a| {
-                    let state = status(a.duplicate, a.path.as_ref());
+                    let state = status(a.duplicate);
                     let mut cells = vec![
                         Cell::styled(a.name.clone(), Style::Alias),
-                        Cell::from(
-                            a.path
-                                .as_ref()
-                                .map_or_else(|| "-".to_owned(), |p| p.display().to_string()),
-                        ),
+                        Cell::from(a.path.display().to_string()),
                         if state == "ok" {
                             Cell::from(state)
                         } else {
@@ -114,7 +107,10 @@ pub fn aliases(out: &mut impl Write, list: &AliasList, opts: &Options) -> io::Re
                         },
                     ];
                     if wide {
-                        cells.push(Cell::from(a.id.to_string()));
+                        cells.push(Cell::from(
+                            a.id.as_ref()
+                                .map_or_else(|| "-".to_owned(), ToString::to_string),
+                        ));
                     }
                     cells
                 })
@@ -141,9 +137,9 @@ struct TagDoc<'a> {
 struct AliasDoc<'a> {
     name: &'a str,
     slug: &'a str,
-    id: &'a str,
-    path: Option<String>,
-    /// `ok`, `duplicate` (several folders), or `orphaned` (no folder).
+    id: Option<&'a str>,
+    path: String,
+    /// `ok`, or `duplicate` (on several folders).
     status: &'static str,
 }
 
@@ -213,19 +209,20 @@ mod tests {
 
     fn alias_list(format: OutputFormat) -> AliasList {
         let id = Id::parse("k3f9x2m7q8ab").unwrap();
-        let entry = |name: &str, path: Option<&str>, duplicate| AliasEntry {
+        let entry = |name: &str, path: &str, duplicate| AliasEntry {
             name: name.into(),
             slug: name.to_lowercase(),
-            id: id.clone(),
-            path: path.map(PathBuf::from),
+            // A hand-made alias on a folder without `.=` has no identifier.
+            id: (name != "solo").then(|| id.clone()),
+            path: PathBuf::from(path),
             duplicate,
         };
         AliasList {
             rows: vec![
-                entry("acme", Some("Clients/ACME"), true),
-                entry("ACME", Some("Old/ACME"), true),
-                entry("solo", None, false),
-                entry("team", Some("Équipe"), false),
+                entry("acme", "Clients/ACME", true),
+                entry("ACME", "Old/ACME", true),
+                entry("solo", "Solo", false),
+                entry("team", "Équipe", false),
             ],
             format,
             no_headers: false,
@@ -263,7 +260,7 @@ mod tests {
             "ALIAS   PATH           STATUS\n\
              acme    Clients/ACME   duplicate\n\
              ACME    Old/ACME       duplicate\n\
-             solo    -              orphaned\n\
+             solo    Solo           ok\n\
              team    Équipe         ok\n"
         );
     }
@@ -276,9 +273,7 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.contains(
-                "- name: solo\n  slug: solo\n  id: k3f9x2m7q8ab\n  path: null\n  status: orphaned\n"
-            ),
+            out.contains("- name: solo\n  slug: solo\n  id: null\n  path: Solo\n  status: ok\n"),
             "{out}"
         );
     }

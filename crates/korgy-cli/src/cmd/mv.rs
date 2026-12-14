@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use korgy::fsops::copy::Action;
 use korgy::fsops::mv::{self, MoveOptions};
-use korgy::id::Id;
 use korgy::index::Index;
 use korgy::root::Root;
 
@@ -42,8 +41,8 @@ pub fn run(ctx: &Context, args: &MvArgs) -> Result<(Transferred, Vec<Warning>), 
             .and_then(|p| p.ancestors().find(|a| a.exists()))
             .and_then(|a| Root::discover(a, None).ok());
 
-        // Metadata conflicts stop before anything moves.
-        let meta_move = mv::plan_meta_move(&source, &target)?;
+        // Alias conflicts in another root stop before anything moves.
+        mv::check_aliases(&source, &target)?;
         let actions = mv::move_entry(&source, &target, &opts, &mut ask)?;
         let moved = actions
             .iter()
@@ -53,17 +52,9 @@ pub fn run(ctx: &Context, args: &MvArgs) -> Result<(Transferred, Vec<Warning>), 
             continue;
         }
 
-        let mut carried: Vec<Id> = Vec::new();
-        if let Some(mm) = &meta_move {
-            mv::apply_meta_move(mm)?;
-            match mm.to {
-                Some(_) => carried.clone_from(&mm.ids),
-                None => warnings.push(Warning::MetadataLeftBehind {
-                    path: target.clone(),
-                    count: mm.ids.len(),
-                }),
-            }
-        }
+        // The markers moved with the folder; only its ..= changes, to name
+        // its new nearest managed ancestor (SPEC §3.1).
+        mv::update_parent(&target)?;
 
         // Keep the caches in step (SPEC §6), folders only.
         if !is_dir {
@@ -79,7 +70,7 @@ pub fn run(ctx: &Context, args: &MvArgs) -> Result<(Transferred, Vec<Warning>), 
             }
             _ => {
                 if let (Some(f), Some(o)) = (&from, from.as_ref().and_then(|f| rel(f, &old))) {
-                    warnings.extend(update_cache(ctx, f, |i| i.record_removal(&o, &carried)));
+                    warnings.extend(update_cache(ctx, f, |i| i.record_removal(&o)));
                 }
                 if let (Some(t), Some(n)) = (&to, to.as_ref().and_then(|t| rel(t, &new))) {
                     warnings.extend(update_cache(ctx, t, |i| i.record_import(t, &n)));

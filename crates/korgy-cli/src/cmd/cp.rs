@@ -37,8 +37,10 @@ pub fn run(ctx: &Context, args: &CpArgs) -> Result<(Transferred, Vec<Warning>), 
         force: common.force,
         update: common.update,
         backup: backup(common)?,
-        // A copy never carries markers or .korgy/ (SPEC §5.7).
+        // A copy never carries a root's .korgy/ (it would clone the root).
         exact: false,
+        // Decided per destination below.
+        keep_markers: false,
     };
 
     let mut ask = asker(ctx);
@@ -50,17 +52,20 @@ pub fn run(ctx: &Context, args: &CpArgs) -> Result<(Transferred, Vec<Warning>), 
         assigned: Vec::new(),
     };
     for (source, target) in pairs {
-        // Metadata is planned first, so conflicts stop before any copy.
-        let plan = if args.no_meta {
-            copy::MetaPlan::default()
-        } else {
-            copy::plan_metadata(&source, &target, &opts, args.copy_aliases)?
+        // SPEC §5.7: inside a root, copies get new identifiers (planned
+        // first, so conflicts stop before any copy); outside every root,
+        // the markers are copied untouched; --no-meta copies none.
+        let dest = copy::destination_root(&target);
+        let plan = match (&dest, args.no_meta) {
+            (Some(dest), false) => {
+                copy::plan_metadata(&source, &target, dest, &opts, args.copy_aliases)?
+            }
+            _ => copy::MetaPlan::default(),
         };
-        for outside in &plan.outside {
-            warnings.push(Warning::MetadataNotCopied {
-                path: outside.clone(),
-            });
-        }
+        let opts = CopyOptions {
+            keep_markers: dest.is_none() && !args.no_meta,
+            ..opts.clone()
+        };
         out.actions
             .extend(copy::copy(&source, &target, &opts, &mut ask)?);
         for a in copy::apply_metadata(plan)? {

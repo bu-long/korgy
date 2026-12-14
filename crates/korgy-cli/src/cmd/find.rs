@@ -46,9 +46,9 @@ pub fn run(ctx: &Context, args: &FindArgs) -> Result<(FindResult, Vec<Warning>),
     let mut walk = find::walk(&starts, &expression, root.as_ref(), now_secs())?;
 
     // Structured output carries the metadata of the folders found.
-    if let (Some(OutputFormat::Json | OutputFormat::Yaml), Some(root)) = (args.output, &root) {
+    if let Some(OutputFormat::Json | OutputFormat::Yaml) = args.output {
         for f in &mut walk.found {
-            f.entry.load_meta(root);
+            f.entry.load_meta();
         }
     }
     for (path, reason) in &walk.errors {

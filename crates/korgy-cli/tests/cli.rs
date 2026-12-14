@@ -79,7 +79,7 @@ fn init_tag_alias_round_trip() {
         "{}",
         r.stdout
     );
-    assert!(r.stdout.contains("/#client\n"), "{}", r.stdout);
+    assert!(r.stdout.contains("Clients/ACME/.#client\n"), "{}", r.stdout);
 
     let r = gy(&base, &base, &["tag", "fo", "Clients/ACME", "client"]);
     assert_eq!(
@@ -150,7 +150,7 @@ fn exit_codes() {
             &["alias", "fo", "b", "ACME"],
             &root,
             5,
-            "already used by another folder",
+            "is already used by 'a'",
         ),
         (&["init"], &root, 5, "already a Korgy root"),
     ];
@@ -252,24 +252,21 @@ fn alias_references_follow_the_cache() {
     let r = gy(&root, &base, &["scan"]);
     assert_eq!(r.stdout, "scanned 4 folders: no changes\n");
 
-    // Moved outside gy: refused until a scan, then found again.
+    // Moved outside gy: the aliases travel with the folder, so it is
+    // found at once, and the cache follows the move.
     fs::rename(root.join("Clients/ACME"), root.join("Archive/ACME")).unwrap();
-    let r = gy(&root, &base, &["tag", "fo", "@acme", "old"]);
-    assert_eq!(r.code, 1);
-    assert!(
-        r.stderr.contains("has moved since the last scan"),
-        "{}",
-        r.stderr
-    );
-    assert!(
-        gy(&root, &base, &["scan"])
-            .stdout
-            .contains("moved            Clients/ACME → Archive/ACME")
-    );
     let r = gy(&root, &base, &["tag", "fo", "@acme", "old"]);
     assert_eq!(
         (r.code, r.stdout.as_str()),
         (0, "folder/Archive/ACME tagged\n")
+    );
+    assert_eq!(
+        gy(&root, &base, &["get", "fo", "-t", "old", "-o", "name"]).stdout,
+        "Archive/ACME\n"
+    );
+    assert_eq!(
+        gy(&root, &base, &["scan"]).stdout,
+        "scanned 4 folders: no changes\n"
     );
 }
 
@@ -389,7 +386,7 @@ fn get_tags_and_aliases() {
     let r = gy(&root, &base, &["tag", "fo", "b", "CLIENT", "--dry-run"]);
     assert_eq!(r.stdout, "folder/b unchanged (dry run)\n");
     let r = gy(&root, &base, &["tag", "fo", "b", "Archived", "--dry-run"]);
-    assert!(r.stdout.ends_with("/#archived\n"), "{}", r.stdout);
+    assert!(r.stdout.ends_with("b/.#archived\n"), "{}", r.stdout);
     ok(&["alias", "fo", "a", "acme"]);
     ok(&["alias", "fo", "b", "ACME", "--force"]);
 
@@ -421,51 +418,30 @@ fn get_tags_and_aliases() {
 }
 
 #[test]
-fn scan_prune_deletes_orphans_and_logs() {
-    let (_t, base) = tmp(&["r/a"]);
+fn metadata_lives_in_the_folders() {
+    let (_t, base) = tmp(&["r/a", "r/b"]);
     let root = base.join("r");
     assert_eq!(gy(&root, &base, &["init"]).code, 0);
     assert_eq!(gy(&root, &base, &["alias", "fo", "a", "acme"]).code, 0);
-    // The folder disappears; its metadata stays behind, orphaned.
+    let names: Vec<String> = fs::read_dir(root.join("a"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(names.contains(&".@acme".to_owned()), "{names:?}");
+    assert!(!root.join(".korgy/byid").exists());
+    // Markers are never listed, even with -a.
+    assert_eq!(gy(&root, &base, &["ls", "-A", "a"]).stdout, "");
+
+    // Deleting the folder deletes its metadata: nothing to prune.
     fs::remove_dir_all(root.join("a")).unwrap();
-
     let r = gy(&root, &base, &["scan"]);
-    assert!(
-        r.stdout.contains("`gy scan --prune` deletes it"),
-        "{}",
-        r.stdout
-    );
-
-    // Tests run without a terminal: --yes is required.
-    let r = gy(&root, &base, &["scan", "--prune"]);
-    assert_eq!(r.code, 2, "{}", r.stderr);
-    assert!(r.stderr.contains("add --yes"), "{}", r.stderr);
-    assert_eq!(fs::read_dir(root.join(".korgy/byid")).unwrap().count(), 1);
-
-    let r = gy(&root, &base, &["scan", "--prune", "--yes"]);
     assert_eq!(r.code, 0, "{}", r.stderr);
-    assert!(
-        r.stdout.contains("pruned           .korgy/byid/"),
-        "{}",
-        r.stdout
-    );
-    assert!(r.stdout.ends_with("(@acme)\n"), "{}", r.stdout);
-    assert_eq!(fs::read_dir(root.join(".korgy/byid")).unwrap().count(), 0);
-
-    let logs: Vec<_> = fs::read_dir(root.join(".korgy/log")).unwrap().collect();
-    assert_eq!(logs.len(), 1);
-    let entry = fs::read_to_string(logs[0].as_ref().unwrap().path()).unwrap();
-    assert!(
-        entry.contains(r#""action":"prune""#) && entry.contains(r#""removed":["@acme"]"#),
-        "{entry}"
-    );
-
     assert_eq!(
         gy(&root, &base, &["get", "aliases", "-o", "name"]).stdout,
         ""
     );
-    // --yes alone makes no sense.
-    assert_eq!(gy(&root, &base, &["scan", "--yes"]).code, 2);
+    // --prune is gone.
+    assert_eq!(gy(&root, &base, &["scan", "--prune"]).code, 2);
 }
 
 #[test]
@@ -717,10 +693,10 @@ fn find() {
         r.stderr
     );
     assert_eq!(gy(&root, &base, &["find", ".", "-bogus"]).code, 2);
-    // Outside a root, Korgy tests cannot work.
-    let r = gy(&base, &base, &["find", "-tag", "x"]);
-    assert_eq!(r.code, 2, "{}", r.stderr);
-    assert!(r.stderr.contains("needs a Korgy root"), "{}", r.stderr);
+    // Outside a root, Korgy tests read the markers all the same.
+    let r = gy(&base, &base, &["find", "-tag", "client"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.stdout, "./r/Clients/ACME\n");
 }
 
 #[test]
@@ -790,14 +766,12 @@ fn cp() {
     assert!(r.stderr.contains("'@acme-copy'"), "{}", r.stderr);
     assert!(!root.join("Copy2").exists());
 
-    // Outside every root: data only, with a warning.
+    // Outside every root: the markers are copied untouched.
     let r = ok(&["cp", "-r", "@acme", "../outside"]);
-    assert!(
-        r.stderr.contains("its aliases and tags were not copied"),
-        "{}",
-        r.stderr
-    );
+    assert_eq!(r.stderr, "");
     assert!(base.join("outside/ACME/notes.txt").exists());
+    assert!(base.join("outside/ACME/.@acme").exists());
+    assert!(base.join("outside/ACME/.#client").exists());
 
     // Files: -n, backups, -t, -T.
     fs::write(root.join("a.txt"), "A").unwrap();
@@ -857,15 +831,12 @@ fn mv() {
     assert!(ok(&one, &["scan"]).stdout.ends_with(": no changes\n"));
     assert!(ok(&two, &["scan"]).stdout.ends_with(": no changes\n"));
 
-    // Out of every root: a warning; the metadata stays, orphaned.
+    // Out of every root: the markers go along, unchanged.
     let r = ok(&two, &["mv", "In/ACME", ".."]);
-    assert!(
-        r.stderr.contains("outside every Korgy root"),
-        "{}",
-        r.stderr
-    );
+    assert_eq!(r.stderr, "");
     assert!(base.join("ACME/2026").is_dir());
-    assert!(ok(&two, &["scan"]).stdout.contains("orphaned"));
+    assert!(base.join("ACME/.@acme").exists());
+    assert!(ok(&two, &["scan"]).stdout.ends_with(": no changes\n"));
 
     // Files: -n, backups, -T, errors.
     fs::write(one.join("a.txt"), "A").unwrap();
