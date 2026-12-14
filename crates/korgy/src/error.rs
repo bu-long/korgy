@@ -53,14 +53,15 @@ pub enum Error {
 
     /// An alias to add is already used by another folder (SPEC §5.4).
     #[error(
-        "alias '{name}' is already used by {}; use --force to add it anyway",
-        if owners.len() == 1 { "another folder".to_owned() } else { format!("{} other folders", owners.len()) }
+        "alias '{name}' is already used by {}{}; use --force to add it anyway",
+        paths.first().map_or_else(String::new, |p| format!("'{}'", p.display())),
+        if paths.len() > 1 { format!(" and {} other folders", paths.len() - 1) } else { String::new() }
     )]
     AliasInUse {
         /// The alias.
         name: String,
-        /// Identifiers of the folders already using it.
-        owners: Vec<crate::id::Id>,
+        /// Root-relative paths of the folders already using it.
+        paths: Vec<PathBuf>,
     },
 
     /// No root contains the starting directory.
@@ -155,13 +156,6 @@ pub enum Error {
         message: String,
     },
 
-    /// A `gy find` test on Korgy metadata outside a root.
-    #[error("find: {test} needs a Korgy root, and none contains the starting points")]
-    FindNeedsRoot {
-        /// The test, e.g. `-tag`.
-        test: String,
-    },
-
     /// An invalid `--regex` pattern.
     #[error("invalid regular expression '{pattern}'")]
     InvalidPattern {
@@ -186,15 +180,6 @@ pub enum Error {
         name: String,
         /// The identifiers found.
         ids: Vec<crate::id::Id>,
-    },
-
-    /// The cache's answer no longer matches the filesystem.
-    #[error(
-        "the folder with alias '@{name}' has moved since the last scan; run `gy scan` and try again"
-    )]
-    StaleCache {
-        /// The alias.
-        name: String,
     },
 
     /// A new identifier's metadata directory appeared before it was used.
@@ -256,7 +241,6 @@ impl Error {
             | Self::EmptySlug { .. }
             | Self::InvalidPattern { .. }
             | Self::FindSyntax { .. }
-            | Self::FindNeedsRoot { .. }
             | Self::BadTarget { .. } => ErrorKind::Usage,
             Self::Transfer { .. } => ErrorKind::Failure,
             // The folder's state must be resolved before it can change.
@@ -266,7 +250,6 @@ impl Error {
             Self::AlreadyRoot { .. } | Self::AliasInUse { .. } => ErrorKind::Conflict,
             Self::AliasNotFound { .. } => ErrorKind::NotFound,
             Self::AmbiguousAlias { .. } => ErrorKind::Ambiguous,
-            Self::StaleCache { .. } => ErrorKind::Failure,
             Self::NoFreeId
             | Self::NoRootId { .. }
             | Self::InvalidRootId { .. }

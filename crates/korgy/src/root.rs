@@ -9,15 +9,10 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::id::Id;
+use crate::store;
 
 /// Name of the Korgy directory at the top of a root.
 pub const KORGY_DIR: &str = ".korgy";
-
-/// Name of the metadata directory inside [`KORGY_DIR`].
-pub const BYID_DIR: &str = "byid";
-
-/// Name of the file inside [`KORGY_DIR`] holding the root's identifier.
-pub const ROOT_FILE: &str = "root";
 
 /// A Korgy root: a directory containing `.korgy/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,18 +57,28 @@ impl Root {
     }
 
     /// Makes the existing directory `path` a root (`gy init`): creates
-    /// `.korgy/` and writes a new root identifier to `.korgy/root`
-    /// (DESIGN §3).
+    /// `.korgy/` and makes the folder managed, its own parent (SPEC §1.1,
+    /// §3.1): `.=<root id>` and `..=<root id>`.
     ///
-    /// A `.korgy/` made by hand, without `.korgy/root`, is completed. A
-    /// directory that already has `.korgy/root` is refused. `path` itself is
-    /// not created: `gy` writes nothing outside `.korgy/` but markers.
+    /// A folder that is already managed (it was a folder of another root)
+    /// keeps its identifier, which becomes the root identifier. A folder
+    /// that is already a root is refused. `path` itself is not created: `gy`
+    /// writes nothing outside `.korgy/` but markers.
     pub fn init(path: &Path) -> Result<Self> {
         let path = canonicalize(path)?;
         if !fs::metadata(&path).map_err(io_err(&path))?.is_dir() {
             return Err(Error::NotADirectory { path });
         }
         let root = Self { path };
+        let markers = store::read_markers(&root.path)?;
+        let existing = store::folder_id(&root.path)?;
+        let already = root.korgy_dir().is_dir()
+            && existing
+                .as_ref()
+                .is_some_and(|id| markers.parent() == Some(id));
+        if already {
+            return Err(Error::AlreadyRoot { path: root.path });
+        }
         let korgy = root.korgy_dir();
         match fs::create_dir(&korgy) {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
@@ -84,45 +89,33 @@ impl Root {
             }
             _ => {}
         }
-        let file = korgy.join(ROOT_FILE);
-        let mut out = match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&file)
-        {
-            Ok(out) => out,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                return Err(Error::AlreadyRoot { path: root.path });
+        match existing {
+            Some(id) => {
+                store::set_parent(&root.path, &id)?;
             }
-            Err(source) => return Err(Error::Io { path: file, source }),
-        };
-        let id = Id::generate()?;
-        if let Err(source) = io::Write::write_all(&mut out, format!("{id}\n").as_bytes()) {
-            drop(out);
-            let _ = fs::remove_file(&file);
-            return Err(Error::Io { path: file, source });
+            None => {
+                let id = Id::generate()?;
+                // `..=` first, `.=` last: the commit point (DESIGN §4).
+                store::set_parent(&root.path, &id)?;
+                if let Err(e) = store::create_new(&root.path.join(id.marker_name())) {
+                    let _ = fs::remove_file(root.path.join(id.parent_marker_name()));
+                    return Err(e);
+                }
+            }
         }
         Ok(root)
     }
 
-    /// Reads the root identifier from `.korgy/root` (DESIGN §3). The cache
-    /// is keyed by it, so moving the root keeps its cache.
+    /// The root identifier: the root folder's own `.=` marker (DESIGN §3).
+    /// The cache is keyed by it, so moving the root keeps its cache.
     ///
-    /// A `.korgy/` made by hand has none: `gy init` adds it. `gy` does not
-    /// add it implicitly, because two machines doing so at once would give
-    /// one synchronized root two identifiers.
+    /// A `.korgy/` made by hand leaves the root unmanaged: `gy init` adds
+    /// the markers. `gy` does not add them implicitly, because two machines
+    /// doing so at once would give one synchronized root two identifiers.
     pub fn read_id(&self) -> Result<Id> {
-        let file = self.korgy_dir().join(ROOT_FILE);
-        let content = match fs::read_to_string(&file) {
-            Ok(content) => content,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Err(Error::NoRootId {
-                    path: self.path.clone(),
-                });
-            }
-            Err(source) => return Err(Error::Io { path: file, source }),
-        };
-        Id::parse(content.trim_end()).map_err(|source| Error::InvalidRootId { path: file, source })
+        store::folder_id(&self.path)?.ok_or_else(|| Error::NoRootId {
+            path: self.path.clone(),
+        })
     }
 
     /// Opens `path` as a root, without walking up (for `--root`).
@@ -143,16 +136,6 @@ impl Root {
     /// `<root>/.korgy`
     pub fn korgy_dir(&self) -> PathBuf {
         self.path.join(KORGY_DIR)
-    }
-
-    /// `<root>/.korgy/byid`
-    pub fn byid_dir(&self) -> PathBuf {
-        self.korgy_dir().join(BYID_DIR)
-    }
-
-    /// `<root>/.korgy/byid/<id>`: the metadata directory of a folder.
-    pub fn meta_dir(&self, id: &Id) -> PathBuf {
-        self.byid_dir().join(id.as_str())
     }
 }
 
@@ -234,8 +217,8 @@ mod tests {
 
     #[test]
     fn walking_from_inside_korgy_dir_finds_its_root() {
-        let (_tmp, base) = tree(&["r/.korgy/byid"]);
-        let root = Root::discover(&base.join("r/.korgy/byid"), None).unwrap();
+        let (_tmp, base) = tree(&["r/.korgy/log"]);
+        let root = Root::discover(&base.join("r/.korgy/log"), None).unwrap();
         assert_eq!(root.path(), base.join("r"));
     }
 
@@ -313,22 +296,12 @@ mod tests {
     }
 
     #[test]
-    fn init_creates_korgy_dir_and_root_id() {
-        let (_tmp, base) = tree(&["r"]);
-        let root = Root::init(&base.join("r")).unwrap();
-        assert_eq!(root.path(), base.join("r"));
-        let content = fs::read_to_string(base.join("r/.korgy/root")).unwrap();
-        let id = content.strip_suffix('\n').unwrap();
-        assert!(Id::parse(id).is_ok(), "{content:?}");
-        assert_eq!(Root::open(&base.join("r")).unwrap(), root);
-    }
-
-    #[test]
     fn read_id() {
         let (_tmp, base) = tree(&["r", "hand/.korgy", "bad/.korgy"]);
         let root = Root::init(&base.join("r")).unwrap();
-        let content = fs::read_to_string(base.join("r/.korgy/root")).unwrap();
-        assert_eq!(root.read_id().unwrap().to_string(), content.trim_end());
+        // The root identifier is the root folder's own marker.
+        let id = root.read_id().unwrap();
+        assert!(base.join("r").join(id.marker_name()).is_file());
 
         let err = Root::open(&base.join("hand"))
             .unwrap()
@@ -337,31 +310,64 @@ mod tests {
         assert!(matches!(err, Error::NoRootId { .. }));
         assert!(err.to_string().contains("gy init"), "{err}");
 
-        fs::write(base.join("bad/.korgy/root"), "NOT AN ID\n").unwrap();
+        fs::write(base.join("bad/.=NOT-AN-ID"), "").unwrap();
         let err = Root::open(&base.join("bad"))
             .unwrap()
             .read_id()
             .unwrap_err();
-        assert!(matches!(err, Error::InvalidRootId { .. }));
+        assert!(matches!(err, Error::InvalidMarker { .. }));
+    }
+
+    #[test]
+    fn init_makes_the_root_its_own_parent() {
+        let (_tmp, base) = tree(&["r"]);
+        let root = Root::init(&base.join("r")).unwrap();
+        let m = store::read_markers(root.path()).unwrap();
+        assert_eq!(m.ids.len(), 1);
+        assert_eq!(m.parent(), m.id());
+        assert!(base.join("r/.korgy").is_dir());
+        // Nothing else is written in the folder.
+        let mut names: Vec<_> = fs::read_dir(base.join("r"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        let id = m.id().unwrap();
+        assert_eq!(
+            names,
+            [id.parent_marker_name(), id.marker_name(), ".korgy".into()]
+        );
     }
 
     #[test]
     fn init_completes_a_hand_made_korgy_dir() {
-        let (_tmp, base) = tree(&["r/.korgy/byid"]);
-        Root::init(&base.join("r")).unwrap();
-        assert!(base.join("r/.korgy/root").is_file());
-        assert!(base.join("r/.korgy/byid").is_dir());
+        let (_tmp, base) = tree(&["r/.korgy"]);
+        let root = Root::init(&base.join("r")).unwrap();
+        assert!(root.read_id().is_ok());
+    }
+
+    #[test]
+    fn init_keeps_the_identifier_of_a_managed_folder() {
+        // A managed folder of another root becomes a root of its own.
+        let (_tmp, base) = tree(&["r"]);
+        fs::write(base.join("r/.=k3f9x2m7q8ab"), "").unwrap();
+        fs::write(base.join("r/..=000000000000"), "").unwrap();
+        let root = Root::init(&base.join("r")).unwrap();
+        let id = Id::parse("k3f9x2m7q8ab").unwrap();
+        assert_eq!(root.read_id().unwrap(), id);
+        let m = store::read_markers(root.path()).unwrap();
+        assert_eq!(m.parents, [id]);
     }
 
     #[test]
     fn init_refuses_an_existing_root() {
         let (_tmp, base) = tree(&["r"]);
-        Root::init(&base.join("r")).unwrap();
-        let before = fs::read(base.join("r/.korgy/root")).unwrap();
+        let root = Root::init(&base.join("r")).unwrap();
+        let before = root.read_id().unwrap();
         let err = Root::init(&base.join("r")).unwrap_err();
         assert!(matches!(&err, Error::AlreadyRoot { path } if *path == base.join("r")));
         assert_eq!(err.kind(), ErrorKind::Conflict);
-        assert_eq!(fs::read(base.join("r/.korgy/root")).unwrap(), before);
+        assert_eq!(root.read_id().unwrap(), before);
     }
 
     #[test]
@@ -384,10 +390,7 @@ mod tests {
     fn layout() {
         let (_tmp, base) = tree(&["r/.korgy"]);
         let root = Root::open(&base.join("r")).unwrap();
-        let id = Id::parse("k3f9x2m7q8ab").unwrap();
         assert_eq!(root.korgy_dir(), base.join("r/.korgy"));
-        assert_eq!(root.byid_dir(), base.join("r/.korgy/byid"));
-        assert_eq!(root.meta_dir(&id), base.join("r/.korgy/byid/k3f9x2m7q8ab"));
     }
 
     #[test]
