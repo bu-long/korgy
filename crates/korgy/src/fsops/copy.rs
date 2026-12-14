@@ -18,7 +18,6 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::fsops::transfer::{Backup, Overwrite, inside, io_err, same_file};
-use crate::id::{self, Id};
 use crate::name::Name;
 use crate::root::{KORGY_DIR, Root};
 use crate::store::{self, Attr, Plan};
@@ -61,6 +60,10 @@ pub struct CopyOptions {
     /// Copy everything, markers and `.korgy/` included (for `gy mv`
     /// across filesystems, where the copy replaces the original).
     pub exact: bool,
+    /// Copy Korgy markers as they are (a destination outside every root:
+    /// nothing there could reassign them, SPEC §5.7). Without it, markers
+    /// are left out and [`apply_metadata`] gives the copies new ones.
+    pub keep_markers: bool,
 }
 
 /// One thing `cp` did, for `-v`.
@@ -195,7 +198,14 @@ impl Copier<'_> {
         for child in children {
             let name = child.file_name();
             // Korgy's own files: never copied (see the module doc).
-            if !self.opts.exact && (id::parse_marker(&name).is_some() || name == KORGY_DIR) {
+            let is_marker = child.file_type().is_ok_and(|t| t.is_file())
+                && store::parse_marker_name(&name).is_some();
+            let skip = if self.opts.exact {
+                false
+            } else {
+                name == KORGY_DIR || (is_marker && !self.opts.keep_markers)
+            };
+            if skip {
                 continue;
             }
             let child_meta = fs::symlink_metadata(child.path()).map_err(io_err(&child.path()))?;
@@ -440,9 +450,6 @@ fn transfer(message: String) -> Error {
 #[derive(Debug, Default)]
 pub struct MetaPlan {
     pub folders: Vec<PlannedFolder>,
-    /// Copied folders that have metadata but land outside every root: their
-    /// metadata cannot follow them.
-    pub outside: Vec<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -453,13 +460,21 @@ pub struct PlannedFolder {
     pub add: Vec<Attr>,
 }
 
-/// Plans the metadata of the copy of `source` at `target` (SPEC §5.7):
-/// tags are copied; aliases only with `copy_aliases`, suffixed with
-/// [`ALIAS_COPY_SUFFIX`], and refused if that alias is already used in the
-/// destination root.
+/// The root the copy of `target` will be in, if any.
+pub fn destination_root(target: &Path) -> Option<Root> {
+    nearest_existing(target).and_then(|a| Root::discover(&a, None).ok())
+}
+
+/// Plans the markers of the copy of `source` at `target`, inside the root
+/// `dest` (SPEC §5.7): every managed folder of the copy becomes managed
+/// again with a new identifier, its `..=` naming its new parent, and its
+/// tags; its aliases only with `copy_aliases`, suffixed with
+/// [`ALIAS_COPY_SUFFIX`], and refused if one is already used in `dest`
+/// (checked against the tree itself, before anything is copied).
 pub fn plan_metadata(
     source: &Path,
     target: &Path,
+    dest: &Root,
     opts: &CopyOptions,
     copy_aliases: bool,
 ) -> Result<MetaPlan> {
@@ -472,32 +487,33 @@ pub fn plan_metadata(
     if !meta.is_ok_and(|m| m.is_dir()) || !opts.recursive {
         return Ok(plan);
     }
-    let dest_root = nearest_existing(target).and_then(|a| Root::discover(&a, None).ok());
     let mut folders = Vec::new();
-    collect_ids(source, target, &mut folders)?;
-    for (src_dir, dst_dir, id) in folders {
-        // Metadata lives in the source folder's root.
-        let Ok(src_root) = Root::discover(&src_dir, None) else {
-            continue;
-        };
-        let meta = store::read_metadata(&src_root, &id)?;
-        if meta.tags.is_empty() && (meta.aliases.is_empty() || !copy_aliases) {
-            continue;
-        }
-        let Some(root) = &dest_root else {
-            plan.outside.push(dst_dir);
-            continue;
-        };
-        let mut add: Vec<Attr> = meta.tags.into_iter().map(Attr::tag).collect();
+    collect_managed(source, target, &mut folders)?;
+    // Aliases already used in the destination root, read once.
+    let taken: Vec<String> = if copy_aliases && !folders.is_empty() {
+        crate::index::walk(dest)?
+            .folders
+            .iter()
+            .flat_map(|f| {
+                f.markers
+                    .aliases
+                    .iter()
+                    .map(|a| crate::slug::slug(a.as_str()))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    for (dst_dir, markers) in folders {
+        let mut add: Vec<Attr> = markers.tags.into_iter().map(Attr::tag).collect();
         if copy_aliases {
-            for alias in meta.aliases {
+            for alias in markers.aliases {
                 let copied = Name::new(&format!("{alias}{ALIAS_COPY_SUFFIX}"))?;
-                let owners = store::alias_owners(root, &copied)?;
+                let s = crate::slug::slug(copied.as_str());
                 let planned = plan.folders.iter().flat_map(|f| &f.add).any(|a| {
-                    a.kind == store::AttrKind::Alias
-                        && crate::slug::slug(a.name.as_str()) == crate::slug::slug(copied.as_str())
+                    a.kind == store::AttrKind::Alias && crate::slug::slug(a.name.as_str()) == s
                 });
-                if !owners.is_empty() || planned {
+                if taken.contains(&s) || planned {
                     return Err(transfer(format!(
                         "alias '@{copied}' (copy of '@{alias}') is already used in the destination root; nothing was copied"
                     )));
@@ -507,14 +523,14 @@ pub fn plan_metadata(
         }
         plan.folders.push(PlannedFolder {
             target: dst_dir,
-            root: root.clone(),
+            root: dest.clone(),
             add,
         });
     }
     Ok(plan)
 }
 
-/// A folder given metadata by [`apply_metadata`].
+/// A folder given its markers by [`apply_metadata`].
 #[derive(Debug)]
 pub struct Assigned {
     pub root: Root,
@@ -522,7 +538,8 @@ pub struct Assigned {
     pub added: Vec<Attr>,
 }
 
-/// Gives each planned copy its new identifier and metadata.
+/// Gives each planned copy its markers, top-down, so each `..=` names the
+/// new identifier of its parent copy.
 pub fn apply_metadata(plan: MetaPlan) -> Result<Vec<Assigned>> {
     let mut assigned = Vec::new();
     for f in plan.folders {
@@ -530,7 +547,7 @@ pub fn apply_metadata(plan: MetaPlan) -> Result<Vec<Assigned>> {
         if !f.target.is_dir() {
             continue;
         }
-        let p = store::plan(&f.root, &f.target, &f.add, &[])?;
+        let p = store::plan_managed(&f.root, &f.target, &f.add)?;
         store::apply(&f.root, &p)?;
         assigned.push(Assigned {
             root: f.root,
@@ -541,11 +558,12 @@ pub fn apply_metadata(plan: MetaPlan) -> Result<Vec<Assigned>> {
     Ok(assigned)
 }
 
-/// `(source folder, its copy, identifier)` for every folder of the tree
-/// that has a valid marker. Links are not followed; `.korgy/` is skipped.
-fn collect_ids(src: &Path, dst: &Path, out: &mut Vec<(PathBuf, PathBuf, Id)>) -> Result<()> {
-    if let Ok(Some(id)) = store::folder_id(src) {
-        out.push((src.to_path_buf(), dst.to_path_buf(), id));
+/// `(copy, markers of the original)` for every managed folder of the tree,
+/// parents first. Links are not followed; `.korgy/` is skipped.
+fn collect_managed(src: &Path, dst: &Path, out: &mut Vec<(PathBuf, store::Markers)>) -> Result<()> {
+    let markers = store::read_markers(src)?;
+    if markers.id().is_some() {
+        out.push((dst.to_path_buf(), markers));
     }
     let mut children: Vec<_> = fs::read_dir(src)
         .map_err(io_err(src))?
@@ -554,7 +572,7 @@ fn collect_ids(src: &Path, dst: &Path, out: &mut Vec<(PathBuf, PathBuf, Id)>) ->
         .collect();
     children.sort_by_key(fs::DirEntry::file_name);
     for c in children {
-        collect_ids(&c.path(), &dst.join(c.file_name()), out)?;
+        collect_managed(&c.path(), &dst.join(c.file_name()), out)?;
     }
     Ok(())
 }

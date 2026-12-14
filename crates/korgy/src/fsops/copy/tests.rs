@@ -330,15 +330,14 @@ mod metadata {
 
     fn cp_with_meta(fx: &Fixture, src: &str, dst: &str, aliases: bool) -> Result<Vec<Assigned>> {
         let opts = recursive();
-        let plan = plan_metadata(&fx.p(src), &fx.p(dst), &opts, aliases)?;
+        let dest = destination_root(&fx.p(dst)).unwrap();
+        let plan = plan_metadata(&fx.p(src), &fx.p(dst), &dest, &opts, aliases)?;
         copy(&fx.p(src), &fx.p(dst), &opts, &mut |_| false)?;
         apply_metadata(plan)
     }
 
-    fn meta_of(root: &Root, folder: &Path) -> (Id, store::Metadata) {
-        let id = store::folder_id(folder).unwrap().unwrap();
-        let meta = store::read_metadata(root, &id).unwrap();
-        (id, meta)
+    fn markers(folder: &Path) -> store::Markers {
+        store::read_markers(folder).unwrap()
     }
 
     fn strs(v: &[Name]) -> Vec<&str> {
@@ -348,20 +347,35 @@ mod metadata {
     #[test]
     fn copies_get_new_identifiers_with_tags_not_aliases() {
         let (fx, root) = root_fixture();
-        let (old_id, _) = meta_of(&root, &fx.p("Clients/ACME"));
-        let assigned = cp_with_meta(&fx, "Clients/ACME", "Copy", false).unwrap();
-        assert_eq!(assigned.len(), 2);
+        // A managed folder without any attribute is still a managed copy.
+        fs::create_dir_all(fx.p("Clients/ACME/plain")).unwrap();
+        let p = store::plan_managed(&root, &fx.p("Clients/ACME/plain"), &[]).unwrap();
+        store::apply(&root, &p).unwrap();
+        let old = markers(&fx.p("Clients/ACME"));
 
-        let (new_id, meta) = meta_of(&root, &fx.p("Copy"));
-        assert_ne!(new_id, old_id);
-        assert_eq!(strs(&meta.tags), ["active", "client"]);
-        assert!(meta.aliases.is_empty());
-        let (_, nested) = meta_of(&root, &fx.p("Copy/2026"));
+        let assigned = cp_with_meta(&fx, "Clients/ACME", "Copy", false).unwrap();
+        assert_eq!(assigned.len(), 3);
+
+        let copy = markers(&fx.p("Copy"));
+        let new_id = copy.id().unwrap().clone();
+        assert_ne!(Some(&new_id), old.id());
+        assert_eq!(strs(&copy.tags), ["active", "client"]);
+        assert!(copy.aliases.is_empty());
+        // Its parent is its own nearest managed ancestor: the root.
+        assert_eq!(copy.parent(), Some(&root.read_id().unwrap()));
+        // Inside the copy, each ..= names the new parent.
+        let nested = markers(&fx.p("Copy/2026"));
         assert_eq!(strs(&nested.tags), ["year"]);
+        assert_eq!(nested.parent(), Some(&new_id));
+        let plain = markers(&fx.p("Copy/plain"));
+        assert!(plain.id().is_some() && plain.parent() == Some(&new_id));
+        // Exactly one marker of each kind: nothing of the original came along.
+        assert_eq!((copy.ids.len(), copy.parents.len()), (1, 1));
+
         // The original is untouched; no identifier is duplicated.
-        let (still, original) = meta_of(&root, &fx.p("Clients/ACME"));
-        assert_eq!(still, old_id);
-        assert_eq!(strs(&original.aliases), ["acme"]);
+        let still = markers(&fx.p("Clients/ACME"));
+        assert_eq!(still.id(), old.id());
+        assert_eq!(strs(&still.aliases), ["acme"]);
         let report = Index::open(&fx.p("cache.db"))
             .unwrap()
             .scan(&root, true)
@@ -371,10 +385,9 @@ mod metadata {
 
     #[test]
     fn copy_aliases_adds_a_suffix_and_refuses_conflicts() {
-        let (fx, root) = root_fixture();
+        let (fx, _root) = root_fixture();
         cp_with_meta(&fx, "Clients/ACME", "Copy", true).unwrap();
-        let (_, meta) = meta_of(&root, &fx.p("Copy"));
-        assert_eq!(strs(&meta.aliases), ["acme-copy"]);
+        assert_eq!(strs(&markers(&fx.p("Copy")).aliases), ["acme-copy"]);
 
         // A second copy would create @acme-copy again: refused before
         // anything is copied.
@@ -384,17 +397,21 @@ mod metadata {
     }
 
     #[test]
-    fn outside_every_root_metadata_stays_behind() {
+    fn outside_every_root_markers_are_copied_untouched() {
         let (fx, _root) = root_fixture();
         let elsewhere = TempDir::new().unwrap();
         let target = elsewhere.path().join("Copy");
-        let opts = recursive();
-        let plan = plan_metadata(&fx.p("Clients/ACME"), &target, &opts, false).unwrap();
-        assert_eq!(plan.outside.len(), 2);
-        assert!(plan.folders.is_empty());
+        assert!(destination_root(&target).is_none());
+        let opts = CopyOptions {
+            keep_markers: true,
+            ..recursive()
+        };
         copy(&fx.p("Clients/ACME"), &target, &opts, &mut |_| false).unwrap();
-        assert!(apply_metadata(plan).unwrap().is_empty());
-        // No marker was copied.
-        assert!(store::folder_id(&target).unwrap().is_none());
+        // The same markers: they wait, unchanged, for a root.
+        assert_eq!(markers(&target), markers(&fx.p("Clients/ACME")));
+        assert_eq!(
+            markers(&target.join("2026")),
+            markers(&fx.p("Clients/ACME/2026"))
+        );
     }
 }

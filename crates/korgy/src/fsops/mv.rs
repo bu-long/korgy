@@ -1,15 +1,15 @@
 //! `gy mv` (SPEC §5.7, DESIGN §9).
 //!
-//! - Within a filesystem: `rename(2)`. Identity markers move with the
-//!   folders, so their metadata needs nothing.
+//! - Within a filesystem: `rename(2)`. Markers move with the folders, so
+//!   their metadata needs nothing; only the moved folder's `..=` is renamed
+//!   to name its new nearest managed ancestor ([`update_parent`]).
 //! - Across filesystems: an exact copy (markers and all, every attribute
 //!   preserved), then a comparison of the two trees, and only then the
 //!   source is deleted. If the comparison fails, both are kept. The delete
 //!   uses `std::fs::remove_dir_all`, which works relative to directory
 //!   descriptors and never follows a symbolic link swapped in meanwhile.
-//! - Between roots: [`plan_meta_move`] checks the destination root *before*
-//!   anything moves (alias conflicts, identifier collisions);
-//!   [`apply_meta_move`] then moves each folder's `.korgy/byid/<id>/`.
+//! - Between roots: [`check_aliases`] refuses, *before* anything moves, an
+//!   alias already used in the destination root.
 
 use std::fs::{self, Metadata};
 use std::io;
@@ -18,8 +18,8 @@ use std::path::Path;
 use crate::error::{Error, Result};
 use crate::fsops::copy::{self, Action, CopyOptions, Preserve, Skip};
 use crate::fsops::transfer::{Backup, Overwrite, inside, io_err, same_file};
-use crate::id::Id;
 use crate::root::{KORGY_DIR, Root};
+use crate::slug::slug;
 use crate::store;
 
 #[derive(Debug, Clone, Default)]
@@ -150,6 +150,7 @@ pub(crate) fn move_across(source: &Path, target: &Path, meta: &Metadata) -> Resu
         update: false,
         backup: None,
         exact: true,
+        keep_markers: true,
     };
     copy::copy(source, target, &exact, &mut |_| false)?;
     if !same_tree(source, target) {
@@ -221,90 +222,66 @@ fn transfer(message: String) -> Error {
     Error::Transfer { message }
 }
 
-/// Metadata to carry from one root to another.
-#[derive(Debug)]
-pub struct MetaMove {
-    pub from: Root,
-    /// `None`: the folders leave every root; their metadata stays behind.
-    pub to: Option<Root>,
-    pub ids: Vec<Id>,
-}
-
-/// Plans the metadata side of moving `source` to `target` (SPEC §5.7).
-/// Returns `None` when nothing is needed: same root, no source root, no
-/// metadata in the tree, or a whole root being moved (its metadata is
-/// inside it).
-///
-/// Refuses, before anything moves, an alias already used in the
-/// destination root or an identifier already present there.
-pub fn plan_meta_move(source: &Path, target: &Path) -> Result<Option<MetaMove>> {
+/// Refuses, before anything moves, to bring into another root an alias
+/// already used there (SPEC §5.7). Markers travel with the folder, so this
+/// is the only check a move between roots needs. Checked against the
+/// destination tree itself, not a cache.
+pub fn check_aliases(source: &Path, target: &Path) -> Result<()> {
     let meta = fs::symlink_metadata(source).map_err(io_err(source))?;
+    // A whole root moved into another becomes a nested root: its aliases
+    // stay in its own namespace.
     if !meta.is_dir() || source.join(KORGY_DIR).is_dir() {
-        return Ok(None);
+        return Ok(());
     }
-    let Some(from) = source.parent().and_then(|p| Root::discover(p, None).ok()) else {
-        return Ok(None);
-    };
-    let to = target
-        .parent()
-        .and_then(|p| p.ancestors().find(|a| a.exists()))
-        .and_then(|a| Root::discover(a, None).ok());
-    if to.as_ref().is_some_and(|t| t.path() == from.path()) {
-        return Ok(None);
-    }
-    let mut ids = Vec::new();
-    collect_ids(source, &mut ids)?;
-    // Only identifiers with a metadata directory need anything.
-    ids.retain(|id| from.meta_dir(id).is_dir());
-    if ids.is_empty() {
-        return Ok(None);
-    }
-    if let Some(dest) = &to {
-        for id in &ids {
-            if dest.meta_dir(id).exists() {
-                return Err(transfer(format!(
-                    "identifier {id} already exists in the destination root; nothing was moved"
-                )));
-            }
-            for alias in store::read_metadata(&from, id)?.aliases {
-                if !store::alias_owners(dest, &alias)?.is_empty() {
-                    return Err(transfer(format!(
-                        "alias '@{alias}' is already used in the destination root; nothing was moved"
-                    )));
-                }
-            }
-        }
-    }
-    Ok(Some(MetaMove { from, to, ids }))
-}
-
-/// Moves each identifier's metadata directory into the destination root
-/// (after the data moved). Leaving every root, it stays where it is.
-pub fn apply_meta_move(mm: &MetaMove) -> Result<()> {
-    let Some(to) = &mm.to else {
+    let from = source.parent().and_then(|p| Root::discover(p, None).ok());
+    let Some(to) = destination_root(target) else {
         return Ok(());
     };
-    let byid = to.byid_dir();
-    fs::create_dir_all(&byid).map_err(io_err(&byid))?;
-    for id in &mm.ids {
-        let (src, dst) = (mm.from.meta_dir(id), to.meta_dir(id));
-        match fs::rename(&src, &dst) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
-                let meta = fs::symlink_metadata(&src).map_err(io_err(&src))?;
-                move_across(&src, &dst, &meta)?;
-            }
-            Err(source) => return Err(Error::Io { path: src, source }),
-        }
+    if from.as_ref().is_some_and(|f| f.path() == to.path()) {
+        return Ok(());
+    }
+    let mut moved = Vec::new();
+    collect_aliases(source, &mut moved)?;
+    if moved.is_empty() {
+        return Ok(());
+    }
+    let taken: Vec<String> = crate::index::walk(&to)?
+        .folders
+        .iter()
+        .flat_map(|f| f.markers.aliases.iter().map(|a| slug(a.as_str())))
+        .collect();
+    if let Some(alias) = moved.iter().find(|a| taken.contains(&slug(a.as_str()))) {
+        return Err(transfer(format!(
+            "alias '@{alias}' is already used in the destination root; nothing was moved"
+        )));
     }
     Ok(())
 }
 
-/// Identifiers of the folders of a tree (not entering nested roots).
-fn collect_ids(dir: &Path, out: &mut Vec<Id>) -> Result<()> {
-    if let Ok(Some(id)) = store::folder_id(dir) {
-        out.push(id);
+/// After a move, renames the moved folder's `..=` to name its new nearest
+/// managed ancestor (SPEC §3.1). Its descendants keep theirs: their parent
+/// keeps its identifier. Does nothing for an unmanaged folder or outside
+/// every root (the markers wait, unchanged, for the folder to return).
+pub fn update_parent(target: &Path) -> Result<bool> {
+    if !fs::symlink_metadata(target).is_ok_and(|m| m.is_dir()) {
+        return Ok(false);
     }
+    if store::folder_id(target)?.is_none() {
+        return Ok(false);
+    }
+    let Some(root) = target.parent().and_then(|p| Root::discover(p, None).ok()) else {
+        return Ok(false);
+    };
+    let target = fs::canonicalize(target).map_err(io_err(target))?;
+    match store::nearest_managed_ancestor(&root, &target)? {
+        Some(parent) => store::set_parent(&target, &parent),
+        None => Ok(false),
+    }
+}
+
+/// Aliases of a tree's folders (not entering nested roots).
+fn collect_aliases(dir: &Path, out: &mut Vec<crate::name::Name>) -> Result<()> {
+    out.extend(store::read_markers(dir)?.aliases);
     for entry in fs::read_dir(dir)
         .map_err(io_err(dir))?
         .filter_map(|e| e.ok())
@@ -314,10 +291,17 @@ fn collect_ids(dir: &Path, out: &mut Vec<Id>) -> Result<()> {
             && entry.file_name() != KORGY_DIR
             && !path.join(KORGY_DIR).is_dir()
         {
-            collect_ids(&path, out)?;
+            collect_aliases(&path, out)?;
         }
     }
     Ok(())
+}
+
+fn destination_root(target: &Path) -> Option<Root> {
+    target
+        .parent()
+        .and_then(|p| p.ancestors().find(|a| a.exists()))
+        .and_then(|a| Root::discover(a, None).ok())
 }
 
 #[cfg(test)]

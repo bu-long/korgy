@@ -11,7 +11,6 @@ use std::time::UNIX_EPOCH;
 use crate::error::{Error, Result};
 use crate::id::Id;
 use crate::name::Name;
-use crate::root::Root;
 use crate::slug::{fold, nfc, slug};
 use crate::store;
 
@@ -105,31 +104,20 @@ impl Entry {
         self.mode & 0o111 != 0
     }
 
-    /// Fills the Korgy metadata of a folder inside `root`. Errors (broken
-    /// markers, unreadable metadata) leave it empty: `gy ls` shows what it
+    /// Fills the Korgy metadata of a folder from its own markers. They
+    /// travel with the folder, so this needs no root. Broken markers
+    /// (several `.=`) leave the identifier empty: `gy ls` shows what it
     /// can, and `gy describe` explains problems.
-    pub fn load_meta(&mut self, root: &Root) {
+    pub fn load_meta(&mut self) {
         if self.kind != Kind::Dir {
             return;
         }
-        let Ok(abs) = fs::canonicalize(&self.path) else {
+        let Ok(m) = store::read_markers(&self.path) else {
             return;
         };
-        if !abs.starts_with(root.path()) || abs.starts_with(root.korgy_dir()) {
-            return;
-        }
-        let Ok(Some(id)) = store::folder_id(&abs) else {
-            return;
-        };
-        if let Ok(meta) = store::read_metadata(root, &id) {
-            self.aliases = meta.aliases.iter().map(ToString::to_string).collect();
-            self.tags = meta
-                .tags
-                .iter()
-                .map(|t| t.as_str().to_lowercase())
-                .collect();
-        }
-        self.id = Some(id);
+        self.aliases = m.aliases.iter().map(ToString::to_string).collect();
+        self.tags = m.tags.iter().map(|t| t.as_str().to_lowercase()).collect();
+        self.id = m.id().cloned();
     }
 
     /// Whether the folder carries every tag of `tags` itself (slug
@@ -233,6 +221,10 @@ pub fn read_dir(dir: &Path, hidden: Hidden) -> Result<Vec<Entry>> {
         let e = e.map_err(io)?;
         let name = e.file_name();
         if hidden == Hidden::Skip && name.as_encoded_bytes().starts_with(b".") {
+            continue;
+        }
+        // Korgy's markers are never listed, even with -a.
+        if store::is_marker(&name, e.file_type().is_ok_and(|t| t.is_file())) {
             continue;
         }
         // An entry removed between listing and reading is skipped.
@@ -389,6 +381,7 @@ fn unix_fields(_meta: &fs::Metadata) -> (u32, u64, u32, u32, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::root::Root;
     use crate::store::Attr;
     use tempfile::TempDir;
 
@@ -425,6 +418,24 @@ mod tests {
         assert!(entries[0].group.is_some());
         // Unknown ids stay unnamed (shown as numbers).
         assert_eq!(names.user(4_000_000_000), None);
+    }
+
+    #[test]
+    fn markers_are_never_listed() {
+        let tmp = dir_with(
+            &[
+                ".=k3f9x2m7q8ab",
+                "..=000000000000",
+                ".#client",
+                ".@acme",
+                "f",
+            ],
+            &[".#dir"],
+        );
+        let mut e = read_dir(tmp.path(), Hidden::All).unwrap();
+        sort(&mut e, SortKey::Name, false, false);
+        // Even with -a; a directory named like a marker is not one.
+        assert_eq!(names(&e), [".", "..", ".#dir", "f"]);
     }
 
     #[test]
@@ -518,7 +529,7 @@ mod tests {
 
         let mut entries = read_dir(root.path(), Hidden::Skip).unwrap();
         for e in &mut entries {
-            e.load_meta(&root);
+            e.load_meta();
         }
         let acme = entries.iter().find(|e| e.name == "ACME").unwrap();
         assert_eq!(acme.id, plan.id);

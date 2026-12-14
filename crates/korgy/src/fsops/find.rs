@@ -16,11 +16,12 @@ use regex::{Regex, RegexBuilder};
 
 use crate::error::{Error, Result};
 use crate::fsops::ls::{self, Entry, Hidden, Kind, SortKey};
-use crate::id::{self, Id};
+use crate::id::Id;
 use crate::name::Name;
 use crate::query::Matcher;
 use crate::root::Root;
 use crate::slug::slug;
+use crate::store;
 
 /// A parsed expression with its global options.
 #[derive(Debug, Clone)]
@@ -30,7 +31,7 @@ pub struct Expression {
     pub max_depth: Option<usize>,
     /// `-mindepth`: do not apply tests above this depth.
     pub min_depth: usize,
-    /// The first Korgy test used, if any (they need a root).
+    /// The first Korgy test used, if any.
     pub korgy_test: Option<String>,
 }
 
@@ -366,9 +367,6 @@ pub fn walk(
     root: Option<&Root>,
     now: i64,
 ) -> Result<Walk> {
-    if let (Some(test), None) = (&expression.korgy_test, root) {
-        return Err(Error::FindNeedsRoot { test: test.clone() });
-    }
     let mut walker = Walker {
         expression,
         root,
@@ -430,7 +428,7 @@ impl Walker<'_> {
 
     /// Identity markers, and the root's `.korgy/`, are Korgy's own files.
     fn hidden(&self, e: &Entry) -> bool {
-        if id::parse_marker(&e.name).is_some() {
+        if store::is_marker(&e.name, e.kind == Kind::File) {
             return true;
         }
         match (self.root, e.kind) {
@@ -483,8 +481,10 @@ impl Walker<'_> {
             Test::Size(cmp, n, unit) => cmp.holds(e.size.div_ceil(*unit), *n),
             Test::Empty => match e.kind {
                 Kind::File => e.size == 0,
-                Kind::Dir => ls::read_dir(&e.path, Hidden::AlmostAll)
-                    .is_ok_and(|c| c.iter().all(|c| id::parse_marker(&c.name).is_some())),
+                Kind::Dir => ls::read_dir(&e.path, Hidden::AlmostAll).is_ok_and(|c| {
+                    c.iter()
+                        .all(|c| store::is_marker(&c.name, c.kind == Kind::File))
+                }),
                 _ => false,
             },
             Test::Tag(name) => {
@@ -509,10 +509,9 @@ impl Walker<'_> {
     }
 
     fn load_meta(&self, v: &mut Visit<'_>) {
+        // Markers travel with folders: no root needed.
         if !v.meta_loaded {
-            if let Some(root) = self.root {
-                v.entry.load_meta(root);
-            }
+            v.entry.load_meta();
             v.meta_loaded = true;
         }
     }
