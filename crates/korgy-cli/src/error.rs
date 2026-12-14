@@ -29,6 +29,18 @@ pub enum CliError {
     #[error("-i needs a terminal to ask; use -n or -f instead")]
     CannotAsk,
 
+    #[error("invalid configuration {}: {message}", path.display())]
+    Config {
+        path: std::path::PathBuf,
+        message: String,
+    },
+
+    #[error("invalid {name}: {message}")]
+    Env { name: &'static str, message: String },
+
+    #[error("{0}")]
+    ConfigUsage(String),
+
     #[error("cannot ask for confirmation")]
     Prompt(#[source] io::Error),
 }
@@ -40,7 +52,12 @@ impl CliError {
             Self::InvalidName { .. } | Self::NeedsConfirmation | Self::CannotAsk => {
                 ErrorKind::Usage
             }
-            Self::CurrentDir(_) | Self::NoCacheDir | Self::Prompt(_) => ErrorKind::Failure,
+            Self::ConfigUsage(_) => ErrorKind::Usage,
+            Self::CurrentDir(_)
+            | Self::NoCacheDir
+            | Self::Prompt(_)
+            | Self::Config { .. }
+            | Self::Env { .. } => ErrorKind::Failure,
         }
     }
 }

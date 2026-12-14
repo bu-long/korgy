@@ -316,6 +316,8 @@ mod tests {
             cache_home: Some(cache.path().to_path_buf()),
             stale_after: STALE_AFTER,
             prompt: None,
+            named_root: None,
+            config_path: None,
         };
         Fixture {
             _tmp: tmp,
@@ -435,6 +437,8 @@ mod tests {
             cache_home: None,
             stale_after: STALE_AFTER,
             prompt: None,
+            named_root: None,
+            config_path: None,
         };
         let l = ls(&ctx, &["-l"]);
         assert_eq!(names(&l.groups[0]), ["d"]);

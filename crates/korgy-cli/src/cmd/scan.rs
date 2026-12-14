@@ -122,6 +122,8 @@ mod tests {
             cache_home: Some(cache.path().to_path_buf()),
             stale_after: crate::cmd::STALE_AFTER,
             prompt: None,
+            named_root: None,
+            config_path: None,
         };
         Fixture {
             _tmp: tmp,
