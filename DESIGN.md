@@ -1,12 +1,13 @@
 # Korgy — design
 
-> v0.3. Implements `SPEC.md` v0.9. Every choice marked
+> v0.4. Implements `SPEC.md` v1.0. Every choice marked
 > **(proposal)** is open to discussion; the others follow directly from the spec.
 
 ## 1. Principles
 
-- **The filesystem is the truth.** Folders, `.=` markers and `.korgy/byid/`
-  are authoritative; the cache is a disposable, per-machine index.
+- **The filesystem is the truth.** Folders and their markers (`.=`, `..=`,
+  `.@`, `.#`) are authoritative; the cache is a disposable, per-machine index,
+  and the only one (no `by-id`/`by-tag` views).
 - **No network, no async.** v1 does local I/O only: plain synchronous Rust,
   with data parallelism (`rayon`) where it pays (scanning).
 - **Never lose user data.** Every write is either atomic or recoverable; when
@@ -27,7 +28,7 @@ korgy/
         id.rs             # identifier generation and parsing
         slug.rs           # §3.3 slug function
         name.rs           # alias/tag validation
-        store.rs          # .korgy/byid/ read/write
+        store.rs          # markers in managed folders: read/write
         index/            # cache: schema, queries, scan, change report
         query.rs          # folder search (matching modes)
         fsops/            # cp, mv, ls listing, find expression engine
@@ -50,10 +51,10 @@ by v1.
 - **Discovery**: walk up from the current directory, stop at the first
   ancestor containing `.korgy/`; stop at the filesystem boundary and at `$HOME`'s
   parent. `--root` and named roots bypass discovery.
-- **Root identity**: `gy init` writes `.korgy/root` containing a
-  root identifier (same format as folder identifiers). The cache is keyed by
-  this identifier, not by path, so moving or remounting the root keeps its
-  cache, and two machines know they hold the same root.
+- **Root identity**: `gy init` creates `.korgy/` and makes the root folder
+  managed: `.=<root id>` and `..=<root id>` (the root is its own parent). The
+  cache is keyed by the root identifier, not by path, so moving or remounting
+  the root keeps its cache, and two machines know they hold the same root.
 - **Configuration files** (TOML):
   - user: `~/.config/korgy/config.toml` (macOS and Linux) — named roots,
     default output, colors, staleness threshold;
@@ -62,43 +63,63 @@ by v1.
   - Precedence: command-line flag > environment (`KORGY_*`) > user config >
     root config > built-in default. Root config cannot override safety rules.
 
-## 4. Identifiers and the metadata store
+## 4. Identifiers and markers
 
 - **Generation**: 12 characters from `0-9a-z`, drawn from the OS random number
   generator (`getrandom`). Before use, check that the identifier is unknown to
-  the cache and absent from `.korgy/byid/`; regenerate on collision.
-- **Assignment** (`gy tag`/`gy alias` on a folder without identifier):
-  1. create `.korgy/byid/<id>/` and the attribute files;
-  2. create `<folder>/.=<id>` with `O_CREAT|O_EXCL`;
+  the cache; regenerate on collision (≈ 62 bits: a collision is practically
+  impossible, the check is cheap).
+- **Parent**: the identifier of the nearest managed ancestor, found by walking
+  up from the folder to the first directory with a `.=` marker; the root
+  always has one.
+- **Assignment** (`gy tag`/`gy alias` on an unmanaged folder):
+  1. create the attribute markers (`.@…`, `.#…`) and `..=<parent>`;
+  2. create `.=<id>` with `O_CREAT|O_EXCL`, the commit point: the folder is
+     managed from then on;
   3. update the cache.
-  If step 2 fails, step 1 is rolled back. A crash between steps leaves an
-  orphan directory that `gy scan` reports — never a folder pointing to nothing.
-- **Attribute files** are created with `O_CREAT|O_EXCL` (idempotent: "already
-  exists" is success) and removed with `unlink`. They are never rewritten.
-- **Slug identity**: before creating `#Client`, `gy` lists the directory and
-  compares slugs, so it never creates `#client` next to `#Client`. Tags are
-  written in lower case (`#client`), aliases as typed (SPEC §3.2).
+  If step 2 fails, step 1 is rolled back. A crash between steps leaves
+  markers without `.=`, which `gy scan` reports — never a managed folder
+  missing its parent.
+- **Markers are never written to**: attributes are created with
+  `O_CREAT|O_EXCL` (idempotent: "already exists" is success) and removed with
+  `unlink`; `..=` changes by `rename(2)`, which is atomic and keeps any
+  content.
+- **Slug identity**: before creating `.#Client`, `gy` lists the folder and
+  compares slugs, so it never creates `.#client` next to `.#Client`. Tags are
+  written in lower case (`.#client`), aliases as typed (SPEC §3.1).
 
-### 4.1 Pruning and the log
+### 4.1 Duplicates and the log
 
-- **Pruning** (`gy scan --prune`): after a scan, the identifiers with a
-  `.korgy/byid/<id>/` directory but no folder carrying them are orphans.
-  With confirmation on a terminal, or `--yes` (required without one), `gy`
-  deletes each orphan's **whole metadata directory**, then records it.
-  Never automatic: metadata often looks orphaned only because the sync
-  tool has not delivered the folder's marker yet.
+Metadata lives in the folders, so nothing can be orphaned: `gy scan --prune`
+is gone. What needs care is **duplicates** (SPEC §3.2).
+
+- **Copies come as subtrees.** A copied folder brings its managed descendants,
+  each a duplicate of its original. Inside the copy, a descendant's `..=` names
+  its parent's (duplicated) identifier, so it looks in place. Duplicates are
+  therefore decided **top-down**: only the topmost duplicated folder of each
+  copy is compared with its original; its whole managed subtree follows.
+- **Which is the copy**, for the topmost pair: a folder is *in place* when its
+  `..=` names its actual nearest managed ancestor. The original is the one in
+  place and, if the cache knows the identifier, at its last recorded path. If
+  both or neither are in place, or the cache disagrees, `gy` cannot decide:
+  `--keep <REF>` designates the original.
+- **Guard**: `--resolve` acts only on duplicates the previous scan already saw
+  at the same paths (a sync-delivered move resolves itself meanwhile).
+- **Resolution of a copy**, pre-order over its managed subtree: draw a new
+  identifier; rename `..=` to the new identifier of its parent in the copy
+  (for the top, its actual nearest managed ancestor); remove the aliases;
+  rename `.=` last. A crash leaves a folder still duplicated or already
+  resolved, never half-identified: running `--resolve` again finishes.
 - **Log**: `.korgy/log/`, inside the root so it travels with it and every
-  machine sees what was deleted. One file per entry,
+  machine sees what was changed. One file per entry,
   `<YYYYMMDDTHHMMSSZ>-<random id>.json`: names sort chronologically and two
   machines never write the same file, so synchronization never conflicts.
-  Each file holds one JSON object:
+  One entry per resolved folder:
   ```json
-  {"time":"2026-12-04T10:15:00Z","action":"prune","id":"k3f9x2m7q8ab","removed":["#client","@acme"]}
+  {"time":"2026-12-14T10:15:00Z","action":"resolve","path":"Clients/ACME copy","id":"k3f9x2m7q8ab","new_id":"p0uqbvw76n5m","removed":[".@acme"]}
   ```
-  `action` is `prune` for now; other destructive actions will add values.
-- **Order**: delete, then log. If the log entry cannot be written, the
-  deletion stands and `gy` warns; the cache forgets the identifier's
-  attributes either way.
+- **Order**: change, then log. If the log entry cannot be written, the change
+  stands and `gy` warns.
 
 ## 5. Slug implementation
 
@@ -121,9 +142,11 @@ give the same slug.
 - **Schema** (sketch):
   ```sql
   folder(rowid INTEGER PRIMARY KEY, path BLOB UNIQUE, parent INTEGER,
-         name TEXT, name_slug TEXT, mtime INTEGER, id TEXT)  -- id nullable
-  attr(id TEXT, kind TEXT CHECK (kind IN ('alias','tag')),
-       value TEXT, slug TEXT, PRIMARY KEY (id, kind, slug))
+         name TEXT, name_slug TEXT, mtime INTEGER,
+         id TEXT, parent_id TEXT)   -- the .= and ..= markers; nullable
+  attr(folder INTEGER, kind TEXT CHECK (kind IN ('alias','tag')),
+       value TEXT, slug TEXT, PRIMARY KEY (folder, kind, slug))
+       -- by folder row: duplicated identifiers keep their own attributes
   meta(key TEXT PRIMARY KEY, value TEXT)   -- schema version, last scan time
   ```
   Every folder is indexed (search covers names, not only tagged folders).
@@ -140,14 +163,17 @@ give the same slug.
 
 - Parallel directory walk (`jwalk` or `ignore::WalkParallel` — proposal:
   `jwalk`, simpler and directory-oriented). Only directories are recorded;
-  each directory listing is checked for `.=` entries.
-- Never follows symlinks; stays on the root's filesystem; skips `.korgy/`
-  (read separately), and names excluded by configuration.
+  each directory listing yields its markers (`.=`, `..=`, `.@`, `.#`) in the
+  same pass: there is nothing else to read.
+- Never follows symlinks; stays on the root's filesystem; skips `.korgy/`,
+  and names excluded by configuration.
 - **Change report**: the new snapshot is built in a temporary table, then
   compared by identifier with the previous one:
-  same id, new path → moved/renamed; id missing → deleted (orphaned
-  metadata); id seen twice → duplicate; differences in `attr` → metadata
-  changed. The swap happens in one transaction.
+  same id, new path → moved/renamed; `..=` not naming the nearest managed
+  ancestor → moved outside `gy` (corrected when the identifier is unique,
+  **(proposal)**); id missing → deleted; id seen twice → duplicate (§4.1);
+  differences in `attr` → metadata changed. The swap happens in one
+  transaction.
 - **Staleness**: `meta.last_scan`; read commands warn when older than the
   configured threshold, and scan first when no cache exists.
 - Directory mtimes are stored to allow a later incremental mode (re-list only
@@ -165,10 +191,12 @@ give the same slug.
 - **`find` expressions**: a small hand-written recursive-descent parser
   (operators `!`, `-a`, `-o`, parentheses, implicit `-a`) producing an AST,
   evaluated during a live walk — `find` reads the filesystem, not the cache,
-  and looks up metadata in `.korgy/byid/` as needed.
-- **References**: `@alias` resolved through the cache (refresh-on-miss: if the
-  alias is unknown, rescan the store before failing); paths resolved relative
-  to the current directory first, then to the root.
+  and reads each folder's markers as it lists it.
+- **References**: `@alias` resolved through the cache, then checked against
+  the folder's markers; if the alias is unknown or the folder has moved, `gy`
+  rescans before failing (aliases live in the tree, so there is nothing
+  smaller to read). Paths resolve relative to the current directory first,
+  then to the root.
 
 ## 9. File operations
 
@@ -179,6 +207,10 @@ give the same slug.
 - Metadata rules (SPEC §5.7) are applied after the data operation succeeds;
   if they fail, the data operation is not undone but the error says exactly
   what metadata is missing and `gy scan` can repair it.
+- `cp` copies data without markers, then gives each copied managed folder its
+  markers (new identifier, `..=`, tags) top-down. `mv` renames, then renames
+  the moved folder's `..=`; across filesystems, the exact copy keeps every
+  marker.
 - Not in v1: extended attributes and ACLs (`-a` preserves mode, owner where
   permitted, and timestamps only); documented as a deviation.
 
@@ -216,11 +248,15 @@ give the same slug.
 
 - Two crates: `korgy` (library) and `korgy-cli` (binary `gy`).
 - SQLite (`rusqlite`, bundled) for the cache.
-- Root identity stored in `.korgy/root`.
+- Metadata lives in the managed folders as empty markers (`.=`, `..=`, `.@`,
+  `.#`), not under `.korgy/`; the root is managed and its own parent
+  (owner's decision, 2026-12-14).
+- The cache is the only index: no `by-id`/`by-tag` views (owner's decision,
+  2026-12-14).
 - Tags stored and shown in lower case (owner's decision, 2026-12-04).
-- `gy scan --prune` deletes orphaned metadata directories after
-  confirmation and records each deletion in `.korgy/log/` (owner's
-  decision, 2026-12-04; §4.1).
+- Duplicates are resolved by `gy scan --resolve` after confirmation, top-down,
+  and each resolution is recorded in `.korgy/log/` (§4.1). `--prune` is gone:
+  metadata can no longer be orphaned.
 - MSRV: latest stable Rust minus two releases.
 - License: BSD-2-Clause, for the project; dependencies must use compatible
   permissive licenses (checked with `cargo deny`).
