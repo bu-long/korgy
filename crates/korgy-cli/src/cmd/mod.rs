@@ -57,14 +57,8 @@ pub enum Warning {
     StaleCache { age: Duration },
     /// The filesystem changed but the cache could not be updated.
     CacheNotUpdated { reason: String },
-    /// Metadata was pruned but the log entry could not be written.
-    NotLogged { id: korgy::id::Id, reason: String },
     /// A directory could not be read; the rest was searched.
     Unreadable { path: PathBuf, reason: String },
-    /// A copy has metadata but lands outside every root.
-    MetadataNotCopied { path: PathBuf },
-    /// Folders moved out of every root; their metadata stays, orphaned.
-    MetadataLeftBehind { path: PathBuf, count: usize },
 }
 
 /// A command's result and its warnings.
@@ -236,12 +230,10 @@ pub fn run(command: Command, ctx: &Context) -> Result<Response, CliError> {
             }?;
             Ok(Response { output, warnings })
         }
-        Command::Scan { full, prune, yes } => {
-            scan::run(ctx, full, prune, yes).map(|(s, warnings)| Response {
-                output: Output::Scan(Box::new(s)),
-                warnings,
-            })
-        }
+        Command::Scan { full } => scan::run(ctx, full).map(|(s, warnings)| Response {
+            output: Output::Scan(Box::new(s)),
+            warnings,
+        }),
         Command::Completion { shell } => {
             completion::run(shell).map(|s| plain(Output::Completion(s)))
         }

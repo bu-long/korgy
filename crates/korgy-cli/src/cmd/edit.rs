@@ -64,20 +64,28 @@ pub fn run(
     let folder = resolve(ctx, &root, &args.reference, &mut warnings)?;
     let plan = store::plan(&root, &folder, &add, &remove)?;
 
-    if what == What::Alias && !force {
-        // The folder's own identifier, if it already had one.
-        let own = plan
-            .new_marker
-            .is_none()
-            .then_some(plan.id.as_ref())
-            .flatten();
+    if what == What::Alias && !force && !plan.create.is_empty() {
+        // Aliases live in the folders: the tree itself is the authority,
+        // walked once for every alias added (correctness over speed).
+        let snap = korgy::index::walk(&root)?;
         for a in &add {
-            let mut owners = store::alias_owners(&root, &a.name)?;
-            owners.retain(|o| Some(o) != own);
-            if !owners.is_empty() {
+            let wanted = korgy::slug::slug(a.name.as_str());
+            let paths: Vec<PathBuf> = snap
+                .folders
+                .iter()
+                .filter(|f| root.path().join(&f.path) != plan.folder)
+                .filter(|f| {
+                    f.markers
+                        .aliases
+                        .iter()
+                        .any(|x| korgy::slug::slug(x.as_str()) == wanted)
+                })
+                .map(|f| f.path.clone())
+                .collect();
+            if !paths.is_empty() {
                 return Err(korgy::Error::AliasInUse {
                     name: a.name.to_string(),
-                    owners,
+                    paths,
                 }
                 .into());
             }
@@ -102,6 +110,7 @@ pub fn run(
         created: plan
             .new_marker
             .iter()
+            .chain(&plan.new_parent)
             .chain(&plan.create)
             .map(rel)
             .collect(),
@@ -248,20 +257,19 @@ mod tests {
             .unwrap();
         assert_eq!(out.folder, PathBuf::from("Clients/ACME"));
         let id = out.id.clone().unwrap();
+        let root_id = Root::open(&fx.ctx.cwd).unwrap().read_id().unwrap();
         assert_eq!(
             out.created,
             [
                 PathBuf::from(format!("Clients/ACME/.={id}")),
-                PathBuf::from(format!(".korgy/byid/{id}/#client")),
+                PathBuf::from(format!("Clients/ACME/..={root_id}")),
+                PathBuf::from("Clients/ACME/.#client"),
             ]
         );
         let out = fx
             .run(What::Tag, "Clients/ACME", &["client-"], false)
             .unwrap();
-        assert_eq!(
-            out.removed,
-            [PathBuf::from(format!(".korgy/byid/{id}/#client"))]
-        );
+        assert_eq!(out.removed, [PathBuf::from("Clients/ACME/.#client")]);
         assert!(
             fx.run(What::Tag, "Clients/ACME", &["client-"], false)
                 .unwrap()
@@ -298,7 +306,7 @@ mod tests {
             "{err}"
         );
         let out = fx.run(What::Alias, "b", &["Acme"], true).unwrap();
-        assert_eq!(out.created.len(), 2);
+        assert_eq!(out.created.len(), 3);
     }
 
     #[test]
@@ -357,7 +365,7 @@ mod tests {
         };
         let (out, _) = run(&fx.ctx, What::Tag, &args, false).unwrap();
         assert!(out.dry_run);
-        assert_eq!(out.created.len(), 2);
+        assert_eq!(out.created.len(), 3);
         assert_eq!(store::folder_id(&fx.ctx.cwd.join("a")).unwrap(), None);
     }
 }

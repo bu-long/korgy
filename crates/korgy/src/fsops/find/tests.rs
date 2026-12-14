@@ -234,15 +234,17 @@ fn syntax_errors() {
 }
 
 #[test]
-fn korgy_tests_need_a_root() {
+fn korgy_tests_work_outside_a_root() {
+    // Markers travel with folders: a folder moved out of every root still
+    // answers -tag.
     let tmp = TempDir::new().unwrap();
-    let args = vec!["-tag".to_owned(), "x".to_owned()];
+    fs::create_dir(tmp.path().join("a")).unwrap();
+    fs::write(tmp.path().join("a/.=k3f9x2m7q8ab"), "").unwrap();
+    fs::write(tmp.path().join("a/.#client"), "").unwrap();
+    let args = vec!["-tag".to_owned(), "client".to_owned()];
     let expression = parse(&args, tmp.path()).unwrap();
     let starts = [(PathBuf::from("."), tmp.path().to_path_buf())];
-    let e = walk(&starts, &expression, None, now_secs()).unwrap_err();
-    assert!(matches!(&e, Error::FindNeedsRoot { test } if test == "-tag"));
-    // -slug compares names only: no root needed.
-    let args = vec!["-slug".to_owned(), "x".to_owned()];
-    let expression = parse(&args, tmp.path()).unwrap();
-    assert!(walk(&starts, &expression, None, now_secs()).is_ok());
+    let w = walk(&starts, &expression, None, now_secs()).unwrap();
+    let found: Vec<_> = w.found.iter().map(|f| f.path.clone()).collect();
+    assert_eq!(found, [PathBuf::from("./a")]);
 }

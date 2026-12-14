@@ -1,8 +1,8 @@
 //! Folder identifiers and identity markers (SPEC §3.1).
 //!
 //! An identifier is 12 characters from `0-9a-z`. A folder carries it as an
-//! empty marker file named `.=<id>`, and its metadata lives under
-//! `.korgy/byid/<id>/`.
+//! empty marker file named `.=<id>`, and names its nearest managed ancestor
+//! with `..=<id>`.
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -13,6 +13,10 @@ pub const ID_LEN: usize = 12;
 
 /// File name prefix of an identity marker.
 pub const MARKER_PREFIX: &str = ".=";
+
+/// File name prefix of a parent marker: `..=<id>` names the identifier of
+/// the folder's nearest managed ancestor (SPEC §3.1).
+pub const PARENT_PREFIX: &str = "..=";
 
 /// A valid folder identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -74,6 +78,11 @@ impl Id {
     pub fn marker_name(&self) -> String {
         format!("{MARKER_PREFIX}{}", self.0)
     }
+
+    /// File name of a parent marker naming this identifier: `..=<id>`.
+    pub fn parent_marker_name(&self) -> String {
+        format!("{PARENT_PREFIX}{}", self.0)
+    }
 }
 
 fn is_id_char(c: char) -> bool {
@@ -85,6 +94,18 @@ fn is_id_char(c: char) -> bool {
 /// Returns `None` if the name does not start with `.=` (not a marker),
 /// `Some(Ok(id))` for a valid marker, and `Some(Err(_))` for a marker whose
 /// identifier is invalid, which `gy scan` reports.
+/// Reads a directory entry's file name as a parent marker (`..=<id>`), as
+/// [`parse_marker`] does for identity markers.
+pub fn parse_parent_marker(file_name: &OsStr) -> Option<Result<Id, IdError>> {
+    let suffix = file_name
+        .as_encoded_bytes()
+        .strip_prefix(PARENT_PREFIX.as_bytes())?;
+    Some(match std::str::from_utf8(suffix) {
+        Ok(s) => Id::parse(s),
+        Err(_) => Err(IdError::NotUtf8),
+    })
+}
+
 pub fn parse_marker(file_name: &OsStr) -> Option<Result<Id, IdError>> {
     let suffix = file_name
         .as_encoded_bytes()
@@ -194,6 +215,23 @@ mod tests {
         let id = Id::parse("k3f9x2m7q8ab").unwrap();
         assert_eq!(id.marker_name(), ".=k3f9x2m7q8ab");
         assert_eq!(parse_marker(OsStr::new(&id.marker_name())), Some(Ok(id)));
+    }
+
+    #[test]
+    fn parent_markers() {
+        let id = Id::parse("k3f9x2m7q8ab").unwrap();
+        assert_eq!(id.parent_marker_name(), "..=k3f9x2m7q8ab");
+        assert_eq!(
+            parse_parent_marker(OsStr::new("..=k3f9x2m7q8ab")),
+            Some(Ok(id.clone()))
+        );
+        // The two kinds never mistake one another.
+        assert_eq!(parse_marker(OsStr::new("..=k3f9x2m7q8ab")), None);
+        assert_eq!(parse_parent_marker(OsStr::new(".=k3f9x2m7q8ab")), None);
+        assert!(matches!(
+            parse_parent_marker(OsStr::new("..=BAD")),
+            Some(Err(_))
+        ));
     }
 
     #[test]

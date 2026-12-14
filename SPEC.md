@@ -104,6 +104,9 @@ All markers:
 - Markers are **empty**: their value is in their name, so `gy` creates,
   renames or removes them and **never writes content** into them. Content found
   in a marker is reserved for future use and preserved.
+- A marker is a **regular file**: a symbolic link or directory named like one
+  (such as an editor's `.#file` lock link) is not a marker. Markers are never
+  listed by `gy ls` or `gy find`, even with `-a`.
 - In user folders, `gy` writes only these markers (and the data `gy cp` and
   `gy mv` are asked to copy or move).
 

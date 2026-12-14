@@ -199,9 +199,10 @@ struct Options {
 }
 
 impl Options {
-    fn meta(&self, entry: &mut Entry, root: Option<&Root>) {
-        if let (true, Some(root)) = (self.load_meta, root) {
-            entry.load_meta(root);
+    /// Markers travel with folders, so metadata shows even outside a root.
+    fn meta(&self, entry: &mut Entry, _root: Option<&Root>) {
+        if self.load_meta {
+            entry.load_meta();
         }
     }
 

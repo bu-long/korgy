@@ -190,11 +190,14 @@ fn tree_comparison() {
 
 mod metadata {
     use super::*;
+    use crate::id::Id;
 
-    /// Two roots side by side, `one` holding `ACME` (alias acme, tag client).
+    /// Two roots side by side, `one` holding `ACME` (alias acme, tag client)
+    /// with a managed `ACME/sub`.
     fn two_roots() -> (Fixture, Root, Root, Id) {
         let fx = Fixture::new();
         fs::create_dir_all(fx.p("one/ACME/sub")).unwrap();
+        fs::create_dir_all(fx.p("one/Archive")).unwrap();
         fs::create_dir_all(fx.p("two")).unwrap();
         let one = Root::init(&fx.p("one")).unwrap();
         let two = Root::init(&fx.p("two")).unwrap();
@@ -204,48 +207,55 @@ mod metadata {
         ];
         let plan = store::plan(&one, &fx.p("one/ACME"), &add, &[]).unwrap();
         store::apply(&one, &plan).unwrap();
+        let sub = store::plan_managed(&one, &fx.p("one/ACME/sub"), &[]).unwrap();
+        store::apply(&one, &sub).unwrap();
         let id = plan.id.unwrap();
         (fx, one, two, id)
     }
 
-    fn mv_with_meta(fx: &Fixture, src: &str, dst: &str) -> Result<Option<MetaMove>> {
-        let plan = plan_meta_move(&fx.p(src), &fx.p(dst))?;
+    /// What `gy mv` does: check, move, then rename `..=`.
+    fn mv_with_meta(fx: &Fixture, src: &str, dst: &str) -> Result<()> {
+        check_aliases(&fx.p(src), &fx.p(dst))?;
         fx.mv(src, dst, &plain())?;
-        if let Some(mm) = &plan {
-            apply_meta_move(mm)?;
-        }
-        Ok(plan)
+        update_parent(&fx.p(dst))?;
+        Ok(())
+    }
+
+    fn markers(fx: &Fixture, rel: &str) -> store::Markers {
+        store::read_markers(&fx.p(rel)).unwrap()
     }
 
     #[test]
-    fn within_a_root_nothing_to_do() {
+    fn within_a_root_only_the_parent_marker_changes() {
         let (fx, one, _two, id) = two_roots();
-        assert!(
-            mv_with_meta(&fx, "one/ACME", "one/Renamed")
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(
-            store::folder_id(&fx.p("one/Renamed")).unwrap(),
-            Some(id.clone())
-        );
-        assert!(one.meta_dir(&id).is_dir());
+        // Archive becomes managed, then ACME moves into it.
+        let archive = store::plan_managed(&one, &fx.p("one/Archive"), &[]).unwrap();
+        store::apply(&one, &archive).unwrap();
+        let archive_id = archive.id.unwrap();
+        mv_with_meta(&fx, "one/ACME", "one/Archive/ACME").unwrap();
+
+        let m = markers(&fx, "one/Archive/ACME");
+        assert_eq!(m.id(), Some(&id));
+        assert_eq!(m.parent(), Some(&archive_id));
+        assert_eq!(m.aliases[0].as_str(), "acme");
+        // Its children keep theirs: their parent kept its identifier.
+        assert_eq!(markers(&fx, "one/Archive/ACME/sub").parent(), Some(&id));
     }
 
     #[test]
-    fn across_roots_metadata_follows() {
-        let (fx, one, two, id) = two_roots();
-        let mm = mv_with_meta(&fx, "one/ACME", "two/ACME").unwrap().unwrap();
-        assert_eq!(mm.ids, std::slice::from_ref(&id));
-        assert!(!one.meta_dir(&id).exists());
-        let meta = store::read_metadata(&two, &id).unwrap();
-        assert_eq!(meta.aliases[0].as_str(), "acme");
-        assert_eq!(store::folder_id(&fx.p("two/ACME")).unwrap(), Some(id));
+    fn across_roots_the_markers_travel() {
+        let (fx, _one, two, id) = two_roots();
+        mv_with_meta(&fx, "one/ACME", "two/ACME").unwrap();
+        let m = markers(&fx, "two/ACME");
+        assert_eq!(m.id(), Some(&id));
+        assert_eq!(m.parent(), Some(&two.read_id().unwrap()));
+        assert_eq!(m.aliases[0].as_str(), "acme");
+        assert_eq!(markers(&fx, "two/ACME/sub").parent(), Some(&id));
     }
 
     #[test]
     fn alias_conflict_in_destination_moves_nothing() {
-        let (fx, one, two, id) = two_roots();
+        let (fx, _one, two, id) = two_roots();
         fs::create_dir_all(fx.p("two/Other")).unwrap();
         let p = store::plan(
             &two,
@@ -260,26 +270,24 @@ mod metadata {
             err.to_string().contains("alias '@acme' is already used"),
             "{err}"
         );
-        assert!(fx.p("one/ACME").is_dir() && one.meta_dir(&id).is_dir());
+        assert_eq!(markers(&fx, "one/ACME").id(), Some(&id));
         assert!(!fx.p("two/ACME").exists());
     }
 
     #[test]
-    fn leaving_every_root_leaves_metadata_behind() {
+    fn leaving_every_root_keeps_the_markers_unchanged() {
         let (fx, one, _two, id) = two_roots();
-        let mm = mv_with_meta(&fx, "one/ACME", "ACME").unwrap().unwrap();
-        assert!(mm.to.is_none());
-        assert!(one.meta_dir(&id).is_dir(), "metadata stays, orphaned");
-        assert!(fx.p("ACME/sub").is_dir());
+        let before = markers(&fx, "one/ACME");
+        mv_with_meta(&fx, "one/ACME", "ACME").unwrap();
+        // They wait, unchanged, for the folder to return to a root.
+        assert_eq!(markers(&fx, "ACME"), before);
+        assert_eq!(before.parent(), Some(&one.read_id().unwrap()));
+        assert_eq!(markers(&fx, "ACME").id(), Some(&id));
     }
 
     #[test]
-    fn moving_a_whole_root_carries_its_metadata() {
+    fn moving_a_whole_root_needs_no_check() {
         let (fx, _one, _two, _id) = two_roots();
-        assert!(
-            plan_meta_move(&fx.p("one"), &fx.p("two/one"))
-                .unwrap()
-                .is_none()
-        );
+        check_aliases(&fx.p("one"), &fx.p("two/one")).unwrap();
     }
 }

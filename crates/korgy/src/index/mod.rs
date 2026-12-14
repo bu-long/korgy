@@ -74,7 +74,7 @@ pub use walk::{Folder, Snapshot, walk};
 
 /// Version of the database schema. On a mismatch the cache is rebuilt
 /// rather than migrated: it is disposable (DESIGN §6).
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = "
     DROP TABLE IF EXISTS folder;
@@ -86,15 +86,16 @@ const SCHEMA: &str = "
         name TEXT NOT NULL,
         name_slug TEXT NOT NULL,
         mtime INTEGER NOT NULL,
-        id TEXT
+        id TEXT,
+        parent_id TEXT
     );
     CREATE INDEX folder_id ON folder (id);
     CREATE TABLE attr (
-        id TEXT NOT NULL,
+        folder INTEGER NOT NULL,
         kind TEXT NOT NULL CHECK (kind IN ('alias', 'tag')),
         value TEXT NOT NULL,
         slug TEXT NOT NULL,
-        PRIMARY KEY (id, kind, slug)
+        PRIMARY KEY (folder, kind, slug)
     );
     CREATE INDEX attr_slug ON attr (kind, slug);
     DELETE FROM meta;
@@ -170,7 +171,7 @@ impl Index {
     /// changed since the previous scan.
     ///
     /// With `full`, or without a previous scan, nothing is compared: the
-    /// report lists only the problems found (duplicates, orphans, …).
+    /// report lists only the problems found (duplicates, marker problems…).
     pub fn scan(&mut self, root: &Root, full: bool) -> Result<Report> {
         // One writer at a time (DESIGN §6); released when `_lock` drops.
         let lock = fs::File::create(&self.lock_path).map_err(|source| Error::Io {
@@ -209,12 +210,14 @@ impl Index {
         let (sql, key) = if slug.is_empty() {
             // An empty slug never matches: compare names exactly.
             (
-                "SELECT DISTINCT id FROM attr WHERE kind = 'alias' AND value = ?1 ORDER BY id",
+                "SELECT DISTINCT f.id FROM attr a JOIN folder f ON f.rowid = a.folder
+                 WHERE a.kind = 'alias' AND a.value = ?1 AND f.id IS NOT NULL ORDER BY f.id",
                 name.as_str().to_owned(),
             )
         } else {
             (
-                "SELECT DISTINCT id FROM attr WHERE kind = 'alias' AND slug = ?1 ORDER BY id",
+                "SELECT DISTINCT f.id FROM attr a JOIN folder f ON f.rowid = a.folder
+                 WHERE a.kind = 'alias' AND a.slug = ?1 AND f.id IS NOT NULL ORDER BY f.id",
                 slug,
             )
         };
@@ -255,43 +258,71 @@ impl Index {
         if self.last_scan()?.is_none() {
             return Ok(());
         }
+        let rel = plan
+            .folder
+            .strip_prefix(root.path())
+            .unwrap_or(&plan.folder)
+            .to_path_buf();
+        // A folder moved by hand since the last scan, found through its
+        // markers: the cache follows the move rather than keeping the
+        // identifier at a path that no longer carries it.
+        if self.paths_of(id)?.iter().all(|p| *p != rel) {
+            let stale = self.paths_of(id)?.into_iter().find(|p| {
+                store::folder_id(&root.path().join(p))
+                    .ok()
+                    .flatten()
+                    .as_ref()
+                    != Some(id)
+            });
+            if let Some(old) = stale {
+                self.record_move(&old, &rel)?;
+            }
+        }
         let tx = self.conn.transaction()?;
-        if plan.new_marker.is_some() {
-            let rel = plan
-                .folder
-                .strip_prefix(root.path())
-                .unwrap_or(&plan.folder);
-            let updated = tx.execute(
-                "UPDATE folder SET id = ?1 WHERE path = ?2",
-                params![id.as_str(), path_to_bytes(rel)],
-            )?;
-            if updated == 0 {
+        let parent_id = store::read_markers(&plan.folder)
+            .ok()
+            .and_then(|m| m.parent().map(|p| p.to_string()));
+        let rowid: Option<i64> = tx
+            .query_row(
+                "SELECT rowid FROM folder WHERE path = ?1",
+                [path_to_bytes(&rel)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let rowid = match rowid {
+            Some(r) => {
+                tx.execute(
+                    "UPDATE folder SET id = ?1, parent_id = ?2 WHERE rowid = ?3",
+                    params![id.as_str(), parent_id, r],
+                )?;
+                r
+            }
+            None => {
                 // A folder created since the last scan.
-                let parent: Option<i64> = match rel.parent() {
-                    Some(p) => tx
-                        .query_row(
-                            "SELECT rowid FROM folder WHERE path = ?1",
-                            [path_to_bytes(p)],
-                            |row| row.get(0),
-                        )
-                        .optional()?,
-                    None => None,
-                };
+                let parent = parent_row(&tx, &rel)?;
                 let name = rel
                     .file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 tx.execute(
-                    "INSERT INTO folder (path, parent, name, name_slug, mtime, id)
-                     VALUES (?1, ?2, ?3, ?4, 0, ?5)",
-                    params![path_to_bytes(rel), parent, name, slug(&name), id.as_str()],
+                    "INSERT INTO folder (path, parent, name, name_slug, mtime, id, parent_id)
+                     VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
+                    params![
+                        path_to_bytes(&rel),
+                        parent,
+                        name,
+                        slug(&name),
+                        id.as_str(),
+                        parent_id
+                    ],
                 )?;
+                tx.last_insert_rowid()
             }
-        }
+        };
         for a in add {
             tx.execute(
-                "INSERT OR IGNORE INTO attr (id, kind, value, slug) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT OR IGNORE INTO attr (folder, kind, value, slug) VALUES (?1, ?2, ?3, ?4)",
                 params![
-                    id.as_str(),
+                    rowid,
                     kind_str(a.kind),
                     a.stored_name(),
                     slug(a.name.as_str())
@@ -302,13 +333,13 @@ impl Index {
             let s = slug(r.name.as_str());
             if s.is_empty() {
                 tx.execute(
-                    "DELETE FROM attr WHERE id = ?1 AND kind = ?2 AND value = ?3",
-                    params![id.as_str(), kind_str(r.kind), r.name.as_str()],
+                    "DELETE FROM attr WHERE folder = ?1 AND kind = ?2 AND value = ?3",
+                    params![rowid, kind_str(r.kind), r.name.as_str()],
                 )?;
             } else {
                 tx.execute(
-                    "DELETE FROM attr WHERE id = ?1 AND kind = ?2 AND slug = ?3",
-                    params![id.as_str(), kind_str(r.kind), s],
+                    "DELETE FROM attr WHERE folder = ?1 AND kind = ?2 AND slug = ?3",
+                    params![rowid, kind_str(r.kind), s],
                 )?;
             }
         }
@@ -324,15 +355,15 @@ impl Index {
     /// Matching runs in Rust over precomputed slugs (DESIGN §6 allows an
     /// FTS index later if this is too slow).
     pub fn search(&self, search: &Search) -> Result<Vec<Hit>> {
-        // (value, slug) of each identifier's aliases and tags.
+        // (value, slug) of each folder's aliases and tags.
         type Attrs = (Vec<(String, String)>, Vec<(String, String)>);
-        let mut attrs: BTreeMap<String, Attrs> = BTreeMap::new();
+        let mut attrs: BTreeMap<i64, Attrs> = BTreeMap::new();
         let mut stmt = self
             .conn
-            .prepare("SELECT id, kind, value, slug FROM attr ORDER BY slug, value")?;
+            .prepare("SELECT folder, kind, value, slug FROM attr ORDER BY slug, value")?;
         let rows = stmt.query_map([], |row| {
             Ok((
-                row.get::<_, String>(0)?,
+                row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
@@ -354,7 +385,7 @@ impl Index {
 
         let mut hits = Vec::new();
         let mut stmt = self.conn.prepare(
-            "SELECT path, name, name_slug, mtime, id FROM folder
+            "SELECT path, name, name_slug, mtime, id, rowid FROM folder
              WHERE length(path) > 0 ORDER BY path",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -364,10 +395,11 @@ impl Index {
                 row.get::<_, String>(2)?,
                 row.get::<_, i64>(3)?,
                 row.get::<_, Option<String>>(4)?,
+                row.get::<_, i64>(5)?,
             ))
         })?;
         for row in rows {
-            let (path, name, name_slug, mtime, id) = row?;
+            let (path, name, name_slug, mtime, id, rowid) = row?;
             let path = bytes_to_path(path);
 
             let Ok(below) = path.strip_prefix(base) else {
@@ -378,7 +410,7 @@ impl Index {
                 continue;
             }
 
-            let (aliases, tags) = id.as_ref().and_then(|id| attrs.get(id)).unwrap_or(&empty);
+            let (aliases, tags) = attrs.get(&rowid).unwrap_or(&empty);
             // Empty slugs never match (SPEC §3.3).
             if !required
                 .iter()
@@ -430,7 +462,7 @@ pub struct TagCount {
     /// The tag's spelling (the first one, by byte order, if several).
     pub name: String,
     pub slug: String,
-    /// Folders carrying it; metadata without a folder is not counted.
+    /// Folders carrying it.
     pub folders: usize,
 }
 
@@ -439,9 +471,11 @@ pub struct TagCount {
 pub struct AliasEntry {
     pub name: String,
     pub slug: String,
-    pub id: Id,
-    /// Root-relative; `None` if no folder has the identifier (orphaned).
-    pub path: Option<PathBuf>,
+    /// The folder's identifier (`None` for an alias marker on a folder
+    /// without `.=`, made by hand).
+    pub id: Option<Id>,
+    /// Root-relative.
+    pub path: PathBuf,
     /// Whether the alias (by slug) points to more than one folder.
     pub duplicate: bool,
 }
@@ -451,7 +485,7 @@ impl Index {
     pub fn tags(&self) -> Result<Vec<TagCount>> {
         let mut stmt = self.conn.prepare(
             "SELECT min(a.value), a.slug, count(DISTINCT f.rowid)
-             FROM attr a JOIN folder f ON f.id = a.id
+             FROM attr a JOIN folder f ON f.rowid = a.folder
              WHERE a.kind = 'tag'
              GROUP BY a.slug ORDER BY a.slug",
         )?;
@@ -469,8 +503,8 @@ impl Index {
     /// pointing to several folders are flagged (SPEC §5.5).
     pub fn aliases(&self) -> Result<Vec<AliasEntry>> {
         let mut stmt = self.conn.prepare(
-            "SELECT a.value, a.slug, a.id, f.path
-             FROM attr a LEFT JOIN folder f ON f.id = a.id
+            "SELECT a.value, a.slug, f.id, f.path
+             FROM attr a JOIN folder f ON f.rowid = a.folder
              WHERE a.kind = 'alias'
              ORDER BY a.slug, f.path",
         )?;
@@ -478,27 +512,25 @@ impl Index {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<Vec<u8>>>(3)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
             ))
         })?;
         let mut entries = Vec::new();
         for row in rows {
             let (name, slug, id, path) = row?;
-            if let Ok(id) = Id::parse(&id) {
-                entries.push(AliasEntry {
-                    name,
-                    slug,
-                    id,
-                    path: path.map(bytes_to_path),
-                    duplicate: false,
-                });
-            }
+            entries.push(AliasEntry {
+                name,
+                slug,
+                id: id.and_then(|i| Id::parse(&i).ok()),
+                path: bytes_to_path(path),
+                duplicate: false,
+            });
         }
         // An empty slug never matches, so it is never a duplicate.
         let mut folders: BTreeMap<&str, usize> = BTreeMap::new();
         for e in &entries {
-            if !e.slug.is_empty() && e.path.is_some() {
+            if !e.slug.is_empty() {
                 *folders.entry(&e.slug).or_default() += 1;
             }
         }
@@ -546,6 +578,7 @@ impl Index {
         // The replaced target, if any.
         for (rowid, path) in &rows {
             if path.starts_with(new) && !path.starts_with(old) {
+                tx.execute("DELETE FROM attr WHERE folder = ?1", [rowid])?;
                 tx.execute("DELETE FROM folder WHERE rowid = ?1", [rowid])?;
             }
         }
@@ -581,20 +614,17 @@ impl Index {
     }
 
     /// Records that the folder at root-relative `old` left this root
-    /// (`gy mv` to another root or out of every root). `moved_ids` are the
-    /// identifiers whose metadata left with it.
-    pub fn record_removal(&mut self, old: &Path, moved_ids: &[Id]) -> Result<()> {
+    /// (`gy mv` to another root or out of every root), its markers with it.
+    pub fn record_removal(&mut self, old: &Path) -> Result<()> {
         if self.last_scan()?.is_none() {
             return Ok(());
         }
         let tx = self.conn.transaction()?;
         for (rowid, path) in folder_rows(&tx)? {
             if path.starts_with(old) {
+                tx.execute("DELETE FROM attr WHERE folder = ?1", [rowid])?;
                 tx.execute("DELETE FROM folder WHERE rowid = ?1", [rowid])?;
             }
-        }
-        for id in moved_ids {
-            tx.execute("DELETE FROM attr WHERE id = ?1", [id.as_str()])?;
         }
         tx.commit()?;
         Ok(())
@@ -614,33 +644,21 @@ impl Index {
             let Ok(entries) = fs::read_dir(&abs) else {
                 continue;
             };
-            let mut markers = Vec::new();
+            let mut markers = store::Markers::default();
             for e in entries.filter_map(|e| e.ok()) {
                 let name = e.file_name();
-                match crate::id::parse_marker(&name) {
-                    Some(Ok(id)) => markers.push(id),
-                    Some(Err(_)) => {}
-                    None => {
-                        let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
-                        if is_dir
-                            && name != crate::root::KORGY_DIR
-                            && !e.path().join(crate::root::KORGY_DIR).is_dir()
-                        {
-                            stack.push(rel.join(&name));
-                        }
-                    }
+                let ft = e.file_type().ok();
+                if ft.is_some_and(|t| t.is_file()) {
+                    markers.add_entry(&name, true);
+                } else if ft.is_some_and(|t| t.is_dir())
+                    && name != crate::root::KORGY_DIR
+                    && !e.path().join(crate::root::KORGY_DIR).is_dir()
+                {
+                    stack.push(rel.join(&name));
                 }
             }
-            let parent: Option<i64> = match rel.parent() {
-                Some(p) => tx
-                    .query_row(
-                        "SELECT rowid FROM folder WHERE path = ?1",
-                        [path_to_bytes(p)],
-                        |row| row.get(0),
-                    )
-                    .optional()?,
-                None => None,
-            };
+            markers.finish();
+            let parent = parent_row(&tx, &rel)?;
             let name = rel
                 .file_name()
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -650,45 +668,22 @@ impl Index {
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .and_then(|d| i64::try_from(d.as_secs()).ok())
                 .unwrap_or(0);
-            let id = match markers.as_slice() {
-                [id] => Some(id),
-                _ => None,
-            };
             tx.execute(
-                "INSERT OR REPLACE INTO folder (path, parent, name, name_slug, mtime, id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT OR REPLACE INTO folder (path, parent, name, name_slug, mtime, id, parent_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     path_to_bytes(&rel),
                     parent,
                     name,
                     slug(&name),
                     mtime,
-                    id.map(Id::as_str)
+                    markers.id().map(Id::as_str),
+                    markers.parent().map(Id::as_str)
                 ],
             )?;
-            if let Some(id) = id {
-                let meta = store::read_metadata(root, id)?;
-                let attrs = meta
-                    .aliases
-                    .iter()
-                    .map(|n| (AttrKind::Alias, n))
-                    .chain(meta.tags.iter().map(|n| (AttrKind::Tag, n)));
-                for (kind, n) in attrs {
-                    tx.execute(
-                        "INSERT OR IGNORE INTO attr (id, kind, value, slug) VALUES (?1, ?2, ?3, ?4)",
-                        params![id.as_str(), kind_str(kind), n.as_str(), slug(n.as_str())],
-                    )?;
-                }
-            }
+            insert_attrs(&tx, tx.last_insert_rowid(), &markers)?;
         }
         tx.commit()?;
-        Ok(())
-    }
-
-    /// Forgets the metadata of `id` after `gy scan --prune` removed it.
-    pub fn forget(&mut self, id: &Id) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM attr WHERE id = ?1", [id.as_str()])?;
         Ok(())
     }
 }
@@ -696,54 +691,32 @@ impl Index {
 /// Finds the folder with alias `name` (DESIGN §8). Returns its absolute
 /// path.
 ///
-/// Looks the alias up in the cache, scanning first if the cache was never
-/// filled (SPEC §6). If the cache does not know the alias, the metadata
-/// store is read again, since the alias may have been added elsewhere. The
-/// folder found must still carry the identifier: otherwise it moved since
-/// the last scan, and the caller is asked to run `gy scan` rather than act
-/// on the wrong folder.
+/// The cache answers when it can be confirmed: exactly one folder, which
+/// still carries the identifier. Otherwise (alias unknown, folder moved,
+/// several candidates) the tree itself is walked, since aliases live in the
+/// folders, and decides. The cache is scanned first if it was never filled
+/// (SPEC §6).
 pub fn resolve_alias(index: &mut Index, root: &Root, name: &Name) -> Result<PathBuf> {
     if index.last_scan()?.is_none() {
         index.scan(root, true)?;
     }
-    let mut ids = index.alias_ids(name)?;
-    if ids.is_empty() {
-        ids = store::alias_owners(root, name)?;
+    if let [id] = index.alias_ids(name)?.as_slice()
+        && let [rel] = index.paths_of(id)?.as_slice()
+    {
+        let folder = root.path().join(rel);
+        if store::folder_id(&folder).ok().flatten().as_ref() == Some(id) {
+            return Ok(folder);
+        }
     }
-    let id = match ids.as_slice() {
-        [] => {
-            return Err(Error::AliasNotFound {
-                name: name.to_string(),
-            });
-        }
-        [id] => id,
-        _ => {
-            return Err(Error::AmbiguousAlias {
-                name: name.to_string(),
-                ids,
-            });
-        }
-    };
-    let paths = index.paths_of(id)?;
-    let rel = match paths.as_slice() {
-        [] => {
-            return Err(Error::StaleCache {
-                name: name.to_string(),
-            });
-        }
-        [rel] => rel,
-        _ => {
-            return Err(Error::AmbiguousAlias {
-                name: name.to_string(),
-                ids: vec![id.clone(); paths.len()],
-            });
-        }
-    };
-    let folder = root.path().join(rel);
-    match store::folder_id(&folder) {
-        Ok(Some(found)) if found == *id => Ok(folder),
-        _ => Err(Error::StaleCache {
+    let owners = alias_owners(root, name)?;
+    match owners.as_slice() {
+        [] => Err(Error::AliasNotFound {
             name: name.to_string(),
+        }),
+        [owner] => Ok(root.path().join(&owner.path)),
+        _ => Err(Error::AmbiguousAlias {
+            name: name.to_string(),
+            ids: owners.into_iter().filter_map(|o| o.id).collect(),
         }),
     }
 }
@@ -754,45 +727,92 @@ fn store_snapshot(tx: &Transaction<'_>, snap: &Snapshot) -> Result<()> {
     let mut rowids: BTreeMap<&Path, i64> = BTreeMap::new();
     {
         let mut insert = tx.prepare(
-            "INSERT INTO folder (path, parent, name, name_slug, mtime, id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO folder (path, parent, name, name_slug, mtime, id, parent_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )?;
         for f in &snap.folders {
             let parent = f.path.parent().and_then(|p| rowids.get(p)).copied();
             // Several markers: no identifier until `gy scan` resolves them.
-            let id = match f.markers.as_slice() {
-                [id] => Some(id.as_str()),
-                _ => None,
-            };
             insert.execute(params![
                 path_to_bytes(&f.path),
                 parent,
                 f.name,
                 slug(&f.name),
                 f.mtime,
-                id
+                f.markers.id().map(Id::as_str),
+                f.markers.parent().map(Id::as_str)
             ])?;
-            rowids.insert(&f.path, tx.last_insert_rowid());
-        }
-    }
-    let mut insert =
-        tx.prepare("INSERT OR IGNORE INTO attr (id, kind, value, slug) VALUES (?1, ?2, ?3, ?4)")?;
-    for (id, meta) in &snap.metadata {
-        let attrs = meta
-            .aliases
-            .iter()
-            .map(|n| (AttrKind::Alias, n))
-            .chain(meta.tags.iter().map(|n| (AttrKind::Tag, n)));
-        for (kind, name) in attrs {
-            insert.execute(params![
-                id.as_str(),
-                kind_str(kind),
-                name.as_str(),
-                slug(name.as_str())
-            ])?;
+            let rowid = tx.last_insert_rowid();
+            rowids.insert(&f.path, rowid);
+            insert_attrs(tx, rowid, &f.markers)?;
         }
     }
     Ok(())
+}
+
+/// The aliases and tags of one folder row.
+fn insert_attrs(tx: &Transaction<'_>, folder: i64, markers: &store::Markers) -> Result<()> {
+    let mut insert = tx.prepare_cached(
+        "INSERT OR IGNORE INTO attr (folder, kind, value, slug) VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    let attrs = markers
+        .aliases
+        .iter()
+        .map(|n| (AttrKind::Alias, n))
+        .chain(markers.tags.iter().map(|n| (AttrKind::Tag, n)));
+    for (kind, name) in attrs {
+        insert.execute(params![
+            folder,
+            kind_str(kind),
+            name.as_str(),
+            slug(name.as_str())
+        ])?;
+    }
+    Ok(())
+}
+
+/// The row of `rel`'s parent folder, if the cache has it.
+fn parent_row(tx: &Transaction<'_>, rel: &Path) -> Result<Option<i64>> {
+    match rel.parent() {
+        Some(p) => Ok(tx
+            .query_row(
+                "SELECT rowid FROM folder WHERE path = ?1",
+                [path_to_bytes(p)],
+                |row| row.get(0),
+            )
+            .optional()?),
+        None => Ok(None),
+    }
+}
+
+/// A folder carrying an alias (by slug), found by walking the tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AliasOwner {
+    /// Root-relative.
+    pub path: PathBuf,
+    /// Its identifier, if it has exactly one.
+    pub id: Option<Id>,
+}
+
+/// Every folder of `root` with alias `name` (compared by slug), read from
+/// the tree itself, not the cache: aliases live in the folders, so this is
+/// the authoritative answer (DESIGN §8), at the cost of a walk.
+pub fn alias_owners(root: &Root, name: &Name) -> Result<Vec<AliasOwner>> {
+    let snap = walk(root)?;
+    Ok(snap
+        .folders
+        .into_iter()
+        .filter(|f| {
+            f.markers
+                .aliases
+                .iter()
+                .any(|a| store::same_name(a.as_str(), name.as_str()))
+        })
+        .map(|f| AliasOwner {
+            id: f.markers.id().cloned(),
+            path: f.path,
+        })
+        .collect())
 }
 
 /// The previous snapshot, as far as change detection needs it.
@@ -818,7 +838,10 @@ impl Previous {
             }
         }
         let mut attrs = BTreeMap::new();
-        let mut stmt = tx.prepare("SELECT id, kind, value, slug FROM attr")?;
+        let mut stmt = tx.prepare(
+            "SELECT f.id, a.kind, a.value, a.slug FROM attr a JOIN folder f ON f.rowid = a.folder
+             WHERE f.id IS NOT NULL",
+        )?;
         let rows = stmt.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -856,8 +879,6 @@ pub struct Report {
     pub duplicates: Vec<Duplicate>,
     pub multiple_markers: Vec<PathBuf>,
     pub invalid_markers: Vec<PathBuf>,
-    /// Identifiers with metadata but no folder.
-    pub orphans: Vec<Id>,
     pub alias_conflicts: Vec<AliasConflict>,
     pub nested_roots: Vec<PathBuf>,
     pub unreadable: Vec<PathBuf>,
@@ -871,17 +892,19 @@ pub struct Moved {
     pub to: PathBuf,
 }
 
-/// A folder no longer found; its metadata, if any, is orphaned.
+/// A folder no longer found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deleted {
     pub id: Id,
     pub path: PathBuf,
 }
 
-/// An attribute file added or removed.
+/// An attribute marker added or removed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttrChange {
     pub id: Id,
+    /// Root-relative path of the folder (now, or before if removed with it).
+    pub path: PathBuf,
     pub kind: AttrKind,
     pub name: String,
 }
@@ -897,7 +920,8 @@ pub struct Duplicate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AliasConflict {
     pub slug: String,
-    pub ids: Vec<Id>,
+    /// Root-relative paths of the folders.
+    pub paths: Vec<PathBuf>,
 }
 
 impl Report {
@@ -921,15 +945,36 @@ impl Report {
         };
 
         let mut paths: BTreeMap<&Id, Vec<&Path>> = BTreeMap::new();
+        let mut aliases: BTreeMap<String, Vec<&Path>> = BTreeMap::new();
+        let mut current = BTreeMap::new();
         for f in &snap.folders {
-            for id in &f.markers {
+            let m = &f.markers;
+            for id in &m.ids {
                 paths.entry(id).or_default().push(&f.path);
             }
-            if f.markers.len() > 1 {
+            if m.ids.len() > 1 || m.parents.len() > 1 {
                 report.multiple_markers.push(f.path.clone());
             }
-            for name in &f.invalid_markers {
+            for name in &m.invalid {
                 report.invalid_markers.push(f.path.join(name));
+            }
+            for a in &m.aliases {
+                let s = slug(a.as_str());
+                if !s.is_empty() {
+                    aliases.entry(s).or_default().push(&f.path);
+                }
+            }
+            if let Some(id) = m.id() {
+                let attrs = m
+                    .aliases
+                    .iter()
+                    .map(|n| (AttrKind::Alias, n))
+                    .chain(m.tags.iter().map(|n| (AttrKind::Tag, n)));
+                for (kind, name) in attrs {
+                    current
+                        .entry((id.clone(), kind, slug(name.as_str())))
+                        .or_insert_with(|| (name.to_string(), f.path.clone()));
+                }
             }
         }
         for (id, p) in &paths {
@@ -940,24 +985,12 @@ impl Report {
                 });
             }
         }
-
-        let mut aliases: BTreeMap<String, BTreeSet<&Id>> = BTreeMap::new();
-        for (id, meta) in &snap.metadata {
-            if !paths.contains_key(id) {
-                report.orphans.push(id.clone());
-            }
-            for a in &meta.aliases {
-                let s = slug(a.as_str());
-                if !s.is_empty() {
-                    aliases.entry(s).or_default().insert(id);
-                }
-            }
-        }
-        for (slug, ids) in aliases {
-            if ids.len() > 1 {
+        for (slug, mut p) in aliases {
+            p.dedup();
+            if p.len() > 1 {
                 report.alias_conflicts.push(AliasConflict {
                     slug,
-                    ids: ids.into_iter().cloned().collect(),
+                    paths: p.into_iter().map(Path::to_path_buf).collect(),
                 });
             }
         }
@@ -982,34 +1015,31 @@ impl Report {
                 }
             }
 
-            let mut current = BTreeMap::new();
-            for (id, meta) in &snap.metadata {
-                let attrs = meta
-                    .aliases
-                    .iter()
-                    .map(|n| (AttrKind::Alias, n))
-                    .chain(meta.tags.iter().map(|n| (AttrKind::Tag, n)));
-                for (kind, name) in attrs {
-                    current
-                        .entry((id.clone(), kind, slug(name.as_str())))
-                        .or_insert_with(|| name.to_string());
-                }
-            }
-            let change = |((id, kind, _), name): (&(Id, AttrKind, String), &String)| AttrChange {
-                id: id.clone(),
-                kind: *kind,
-                name: name.clone(),
-            };
             report.attrs_added = current
                 .iter()
                 .filter(|(k, _)| !prev.attrs.contains_key(*k))
-                .map(change)
+                .map(|((id, kind, _), (name, path))| AttrChange {
+                    id: id.clone(),
+                    path: path.clone(),
+                    kind: *kind,
+                    name: name.clone(),
+                })
                 .collect();
             report.attrs_removed = prev
                 .attrs
                 .iter()
                 .filter(|(k, _)| !current.contains_key(*k))
-                .map(change)
+                .map(|((id, kind, _), name)| AttrChange {
+                    id: id.clone(),
+                    path: paths
+                        .get(id)
+                        .and_then(|p| p.first())
+                        .map(|p| p.to_path_buf())
+                        .or_else(|| prev.paths.get(id).and_then(|p| p.first()).cloned())
+                        .unwrap_or_default(),
+                    kind: *kind,
+                    name: name.clone(),
+                })
                 .collect();
         }
         report

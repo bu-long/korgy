@@ -2,22 +2,20 @@
 //!
 //! The walk records directories only; it never follows symbolic links,
 //! stays on the root's filesystem, skips the root's `.korgy/`, and does not
-//! enter nested roots (directories with their own `.korgy/`). Metadata is
-//! read separately from `.korgy/byid/`.
+//! enter nested roots (directories with their own `.korgy/`). Each folder's
+//! markers come with its own listing: there is nothing else to read.
 //!
 //! The walk is sequential for now; DESIGN §7 proposes a parallel walk
 //! (`jwalk`) if large trees need it.
 
-use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use crate::error::{Error, Result};
-use crate::id::{self, Id};
 use crate::root::{KORGY_DIR, Root};
-use crate::store::{self, Metadata};
+use crate::store::Markers;
 
 /// Everything the cache records about a root, read from the filesystem.
 #[derive(Debug, Default)]
@@ -25,8 +23,6 @@ pub struct Snapshot {
     /// Every folder, parents before children; the root itself first, with
     /// an empty path.
     pub folders: Vec<Folder>,
-    /// Metadata of every identifier directory in `.korgy/byid/`.
-    pub metadata: Vec<(Id, Metadata)>,
     /// Nested roots, recorded as folders but not entered (root-relative).
     pub nested_roots: Vec<PathBuf>,
     /// Folders that could not be listed (root-relative).
@@ -42,10 +38,8 @@ pub struct Folder {
     pub name: String,
     /// Modification time, in seconds since the Unix epoch (0 if unknown).
     pub mtime: i64,
-    /// Identifiers of its valid `.=` markers (normally zero or one).
-    pub markers: Vec<Id>,
-    /// File names of its invalid `.=` markers.
-    pub invalid_markers: Vec<OsString>,
+    /// Its markers (identity, parent, aliases, tags).
+    pub markers: Markers,
 }
 
 /// Reads the folders and metadata of `root`.
@@ -71,8 +65,7 @@ pub fn walk(root: &Root) -> Result<Snapshot> {
             path: rel.clone(),
             name,
             mtime,
-            markers: Vec::new(),
-            invalid_markers: Vec::new(),
+            markers: Markers::default(),
         };
         if !enter {
             snap.nested_roots.push(rel);
@@ -99,58 +92,32 @@ pub fn walk(root: &Root) -> Result<Snapshot> {
                 continue;
             };
             let file_name = entry.file_name();
-            match id::parse_marker(&file_name) {
-                Some(Ok(id)) => folder.markers.push(id),
-                Some(Err(_)) => folder.invalid_markers.push(file_name),
-                None => {
-                    // DirEntry::metadata does not follow symbolic links.
-                    let Ok(meta) = entry.metadata() else { continue };
-                    if !meta.is_dir() || device(&meta) != root_dev {
-                        continue;
-                    }
-                    if rel.as_os_str().is_empty() && file_name == KORGY_DIR {
-                        continue;
-                    }
-                    let nested = is_dir(&abs.join(&file_name).join(KORGY_DIR));
-                    children.push((rel.join(&file_name), mtime_secs(&meta), !nested));
-                }
+            // DirEntry::metadata does not follow symbolic links.
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_file() {
+                // The folder's markers come with the same listing.
+                folder.markers.add_entry(&file_name, true);
+                continue;
             }
+            if !meta.is_dir() || device(&meta) != root_dev {
+                continue;
+            }
+            if rel.as_os_str().is_empty() && file_name == KORGY_DIR {
+                continue;
+            }
+            let nested = is_dir(&abs.join(&file_name).join(KORGY_DIR));
+            children.push((rel.join(&file_name), mtime_secs(&meta), !nested));
         }
-        folder.markers.sort();
-        folder.invalid_markers.sort();
+        folder.markers.finish();
         snap.folders.push(folder);
         children.sort();
         stack.extend(children.into_iter().rev());
     }
 
-    snap.metadata = read_all_metadata(root)?;
     snap.nested_roots.sort();
     snap.unreadable.sort();
     snap.unreadable.dedup();
     Ok(snap)
-}
-
-/// Reads every identifier directory of `.korgy/byid/`.
-fn read_all_metadata(root: &Root) -> Result<Vec<(Id, Metadata)>> {
-    let byid = root.byid_dir();
-    let entries = match fs::read_dir(&byid) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(source) => return Err(Error::Io { path: byid, source }),
-    };
-    let mut out = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(io_err(&byid))?;
-        let Some(Ok(id)) = entry.file_name().to_str().map(Id::parse) else {
-            continue;
-        };
-        if entry.file_type().map_err(io_err(&byid))?.is_dir() {
-            let meta = store::read_metadata(root, &id)?;
-            out.push((id, meta));
-        }
-    }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(out)
 }
 
 fn is_dir(path: &Path) -> bool {

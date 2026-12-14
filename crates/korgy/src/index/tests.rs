@@ -92,7 +92,7 @@ fn first_scan_records_folders_and_metadata() {
         ["equipe-rouge"]
     );
     assert_eq!(
-        fx.rows("SELECT id FROM folder WHERE id IS NOT NULL"),
+        fx.rows("SELECT id FROM folder WHERE id IS NOT NULL AND length(path) > 0"),
         [id.to_string()]
     );
     assert_eq!(
@@ -154,12 +154,9 @@ fn detects_moves_and_deletions() {
             path: p("b")
         }]
     );
-    assert_eq!(report.orphans, [deleted]);
-
-    // The next scan reports no change, only the remaining orphan.
+    // The next scan reports nothing: metadata left with the folder.
     let report = fx.scan();
-    assert!(report.moved.is_empty() && report.deleted.is_empty());
-    assert_eq!(report.orphans.len(), 1);
+    assert!(report.is_clean(), "{report:?}");
 }
 
 #[test]
@@ -187,9 +184,10 @@ fn detects_marker_problems() {
     let report = fx.scan();
     assert_eq!(report.multiple_markers, [p("two")]);
     assert_eq!(report.invalid_markers, [p("bad/.=NOPE")]);
-    // A folder with several markers gets no identifier in the cache.
+    // A folder with several markers gets no identifier in the cache (the
+    // root has its own).
     assert!(
-        fx.rows("SELECT id FROM folder WHERE id IS NOT NULL")
+        fx.rows("SELECT id FROM folder WHERE id IS NOT NULL AND length(path) > 0")
             .is_empty()
     );
 }
@@ -200,14 +198,15 @@ fn detects_attribute_changes_made_by_hand() {
     let id = fx.tag("a", &[tag("old")]);
     fx.scan();
 
-    let dir = fx.root.meta_dir(&id);
-    fs::remove_file(dir.join("#old")).unwrap();
-    fs::write(dir.join("#New"), "").unwrap();
-    fs::write(dir.join("@a"), "").unwrap();
+    let dir = fx.path("a");
+    fs::remove_file(dir.join(".#old")).unwrap();
+    fs::write(dir.join(".#New"), "").unwrap();
+    fs::write(dir.join(".@a"), "").unwrap();
     let report = fx.scan();
 
     let change = |kind, name: &str| AttrChange {
         id: id.clone(),
+        path: p("a"),
         kind,
         name: name.to_owned(),
     };
@@ -221,18 +220,16 @@ fn detects_attribute_changes_made_by_hand() {
 #[test]
 fn detects_alias_conflicts() {
     let fx = Fixture::new(&["a", "b"]);
-    let a = fx.tag("a", &[alias("Équipe")]);
+    fx.tag("a", &[alias("Équipe")]);
     // Made by hand: `gy alias` would have refused it.
-    let b = fx.tag("b", &[tag("t")]);
-    fs::write(fx.root.meta_dir(&b).join("@equipe"), "").unwrap();
+    fx.tag("b", &[tag("t")]);
+    fs::write(fx.path("b/.@equipe"), "").unwrap();
     let report = fx.scan();
-    let mut ids = vec![a, b];
-    ids.sort();
     assert_eq!(
         report.alias_conflicts,
         [AliasConflict {
             slug: "equipe".to_owned(),
-            ids
+            paths: vec![p("a"), p("b")]
         }]
     );
 }
@@ -339,8 +336,7 @@ fn resolve_alias_rereads_the_store_on_a_miss() {
     fx.tag("a", &[tag("t")]);
     fx.scan();
     // Added by hand (or on another machine) after the scan.
-    let id = store::folder_id(&fx.path("a")).unwrap().unwrap();
-    fs::write(fx.root.meta_dir(&id).join("@late"), "").unwrap();
+    fs::write(fx.path("a/.@late"), "").unwrap();
     assert_eq!(fx.resolve("late").unwrap(), fx.path("a"));
 }
 
@@ -350,11 +346,8 @@ fn resolve_alias_refuses_a_moved_folder() {
     fx.tag("a", &[alias("x")]);
     fx.scan();
     fs::rename(fx.path("a"), fx.path("b")).unwrap();
-    let err = fx.resolve("x").unwrap_err();
-    assert!(matches!(err, Error::StaleCache { .. }), "{err:?}");
-    assert!(err.to_string().contains("gy scan"));
-    // After a scan, the new path is found.
-    fx.scan();
+    // The cache's path no longer carries the identifier: the tree decides,
+    // without waiting for a scan.
     assert_eq!(fx.resolve("x").unwrap(), fx.path("b"));
 }
 
@@ -362,8 +355,8 @@ fn resolve_alias_refuses_a_moved_folder() {
 fn resolve_alias_not_found_and_ambiguous() {
     let fx = Fixture::new(&["a", "b"]);
     fx.tag("a", &[alias("one")]);
-    let b = fx.tag("b", &[tag("t")]);
-    fs::write(fx.root.meta_dir(&b).join("@ONE"), "").unwrap();
+    fx.tag("b", &[tag("t")]);
+    fs::write(fx.path("b/.@ONE"), "").unwrap();
     fx.scan();
 
     let err = fx.resolve("nope").unwrap_err();
@@ -390,7 +383,7 @@ fn recording_before_any_scan_does_nothing() {
     let fx = Fixture::new(&["a"]);
     fx.tag_recorded("a", &[tag("x")], &[]);
     assert_eq!(fx.index().last_scan().unwrap(), None);
-    assert!(fx.rows("SELECT id FROM attr").is_empty());
+    assert!(fx.rows("SELECT value FROM attr").is_empty());
 }
 
 #[test]
@@ -600,12 +593,13 @@ mod listings {
         let fx = Fixture::new(&["a", "b", "c"]);
         fx.tag("a", &[tag("Client"), tag("active")]);
         fx.tag("b", &[tag("client")]);
-        let c = fx.tag("c", &[tag("orphan-only")]);
-        fs::remove_file(fx.path("c").join(c.marker_name())).unwrap();
+        fx.tag("c", &[tag("gone")]);
+        // Deleting a folder deletes its metadata: nothing is left behind.
+        fs::remove_dir_all(fx.path("c")).unwrap();
         fx.scan();
         let tags = fx.index().tags().unwrap();
         let summary: Vec<_> = tags.iter().map(|t| (t.name.as_str(), t.folders)).collect();
-        // Spellings merge by slug; tags on orphaned metadata are not listed.
+        // Spellings merge by slug.
         assert_eq!(summary, [("active", 1), ("client", 2)]);
     }
 
@@ -613,10 +607,10 @@ mod listings {
     fn aliases_with_folders_and_duplicates() {
         let fx = Fixture::new(&["a", "b", "c"]);
         let a = fx.tag("a", &[alias("acme")]);
-        let b = fx.tag("b", &[tag("t")]);
-        fs::write(fx.root.meta_dir(&b).join("@ACME"), "").unwrap();
-        let c = fx.tag("c", &[alias("solo")]);
-        fs::remove_file(fx.path("c").join(c.marker_name())).unwrap();
+        fx.tag("b", &[tag("t")]);
+        fs::write(fx.path("b/.@ACME"), "").unwrap();
+        // An alias marker made by hand on a folder without `.=`.
+        fs::write(fx.path("c/.@solo"), "").unwrap();
         fx.scan();
 
         let aliases = fx.index().aliases().unwrap();
@@ -625,7 +619,7 @@ mod listings {
             .map(|e| {
                 (
                     e.name.as_str(),
-                    e.path.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                    e.path.to_string_lossy().into_owned(),
                     e.duplicate,
                 )
             })
@@ -633,12 +627,13 @@ mod listings {
         assert_eq!(
             summary,
             [
-                ("acme", Some("a".to_owned()), true),
-                ("ACME", Some("b".to_owned()), true),
-                ("solo", None, false),
+                ("acme", "a".to_owned(), true),
+                ("ACME", "b".to_owned(), true),
+                ("solo", "c".to_owned(), false),
             ]
         );
-        assert_eq!(aliases[0].id, a);
+        assert_eq!(aliases[0].id, Some(a));
+        assert_eq!(aliases[2].id, None);
     }
 }
 
@@ -680,21 +675,16 @@ mod moves {
     fn recorded_moves_between_roots_are_not_reported() {
         let one = Fixture::new(&["a/sub"]);
         let two = Fixture::new(&[]);
-        let id = one.tag("a", &[alias("acme"), tag("client")]);
+        one.tag("a", &[alias("acme"), tag("client")]);
         one.scan();
         two.scan();
 
-        // What gy mv does: data, metadata, then both caches.
+        // What gy mv does: the folder moves with its markers, its ..= is
+        // renamed, then both caches follow.
         fs::rename(one.path("a"), two.path("a")).unwrap();
-        fs::rename(one.root.meta_dir(&id), two.root.meta_dir(&id))
-            .or_else(|_| {
-                fs::create_dir_all(two.root.byid_dir())?;
-                fs::rename(one.root.meta_dir(&id), two.root.meta_dir(&id))
-            })
-            .unwrap();
-        one.index()
-            .record_removal(Path::new("a"), std::slice::from_ref(&id))
-            .unwrap();
+        let root2 = two.root.read_id().unwrap();
+        store::set_parent(&two.path("a"), &root2).unwrap();
+        one.index().record_removal(Path::new("a")).unwrap();
         two.index()
             .record_import(&two.root, Path::new("a"))
             .unwrap();

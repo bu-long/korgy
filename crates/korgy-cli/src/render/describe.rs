@@ -68,9 +68,9 @@ fn text(out: &mut impl Write, d: &Described, color: bool) -> io::Result<()> {
         let others: Vec<_> = c
             .others
             .iter()
-            .map(|(id, path)| match path {
-                Some(p) => format!("{} ({id})", p.display()),
-                None => id.to_string(),
+            .map(|(id, path)| match id {
+                Some(id) => format!("{} ({id})", path.display()),
+                None => path.display().to_string(),
             })
             .collect();
         line(
@@ -114,8 +114,8 @@ struct ConflictDoc<'a> {
 
 #[derive(Serialize)]
 struct OtherDoc<'a> {
-    id: &'a str,
-    path: Option<String>,
+    id: Option<&'a str>,
+    path: String,
 }
 
 fn structured(out: &mut impl Write, d: &Described, opts: &Options) -> io::Result<()> {
@@ -140,8 +140,8 @@ fn structured(out: &mut impl Write, d: &Described, opts: &Options) -> io::Result
                     .others
                     .iter()
                     .map(|(id, path)| OtherDoc {
-                        id: id.as_str(),
-                        path: path.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                        id: id.as_ref().map(|id| id.as_str()),
+                        path: path.to_string_lossy().into_owned(),
                     })
                     .collect(),
             })
@@ -181,7 +181,7 @@ mod tests {
             modified: 1_764_806_400 + 3_723,
             conflicts: vec![Conflict {
                 alias: "acme".into(),
-                others: vec![(other, Some(PathBuf::from("Old/ACME")))],
+                others: vec![(Some(other), PathBuf::from("Old/ACME"))],
             }],
             problems: vec![],
             format,

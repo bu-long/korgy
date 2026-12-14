@@ -71,7 +71,7 @@ pub fn aliases(ctx: &Context, prefix: &str) -> Vec<CompletionCandidate> {
         .into_iter()
         .filter(|e| e.slug.starts_with(&wanted))
         .map(|e| {
-            let help = e.path.map(|p| StyledStr::from(p.display().to_string()));
+            let help = Some(StyledStr::from(e.path.display().to_string()));
             CompletionCandidate::new(format!("@{}", e.name)).help(help)
         })
         .collect();
